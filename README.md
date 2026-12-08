@@ -17,8 +17,8 @@
 
 1. 如已发布发行版，点击本仓库右侧的 **[Releases](../../releases)** 页面。若尚无发行版，请参考下方步骤自行构建。
 2. 选择以下任一 Windows 可执行文件下载并**双击运行**：
-   - **`Physics-Origin-1.0.0-Setup.exe`**（推荐 · 标准安装程序，支持自选安装路径、自动创建桌面快捷方式与开始菜单图标）
-   - **`Physics-Origin-1.0.0-Portable.exe`**（免安装单文件绿色版，下载后双击直接启动）
+   - **[下载安装版 Physics-Origin-1.0.0-Setup.exe](https://github.com/nhlrq9145-dev/physics-origin/releases/latest/download/Physics-Origin-1.0.0-Setup.exe)**（推荐 · 标准安装程序，支持自选安装路径、自动创建桌面快捷方式与开始菜单图标）
+   - **[下载免安装版 Physics-Origin-1.0.0-Portable.exe](https://github.com/nhlrq9145-dev/physics-origin/releases/latest/download/Physics-Origin-1.0.0-Portable.exe)**（免安装单文件绿色版，下载后双击直接启动）
 
 ---
 
@@ -104,6 +104,6 @@ Pushing a version tag (e.g., `git tag v1.0.0 && git push origin v1.0.0`) automat
 
 ## Copyright & License / 版权声明
 
-Copyright © 2026 **nhlrq9145-dev**. All rights reserved. The project's original content is exclusively owned by the copyright holder. No license is granted without prior written permission; commercial use or use for profit is prohibited without that permission. Third-party components remain subject to their own licenses. See [LICENSE](LICENSE).
+Copyright © 2026 **nhlrq9145-dev**. All rights reserved. Non-commercial use, copying, modification, and distribution are permitted when the copyright notice and license terms are retained. Commercial use or use for profit requires prior written permission. Third-party components remain subject to their own licenses. See [LICENSE](LICENSE).
 
-本项目原创内容的版权由 **nhlrq9145-dev** 独有，保留所有权利。未经版权所有者事先书面许可，不得复制、修改、分发或以其他方式使用本项目，尤其禁止商业使用或利用本项目盈利。第三方组件遵循其各自的许可证。详见 [LICENSE](LICENSE)。
+本项目原创内容的版权由 **nhlrq9145-dev** 独有，保留所有权利。允许在保留版权声明和使用条款的前提下进行非商业使用、复制、修改和分发。未经版权所有者事先书面许可，禁止商业使用或利用本项目盈利。第三方组件遵循其各自的许可证。详见 [LICENSE](LICENSE)。
