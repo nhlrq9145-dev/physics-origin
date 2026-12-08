@@ -1,0 +1,17 @@
+# Dependencies & Build Outputs
+node_modules/
+release/
+dist/
+out/
+
+# Local Windows Shortcuts & OS Metadata
+*.lnk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs & Temporary Files
+*.log
+npm-debug.log*
+.vscode/
+.idea/

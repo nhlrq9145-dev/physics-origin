@@ -1,0 +1,65 @@
+{
+  "name": "physics-origin",
+  "productName": "Physics Origin",
+  "version": "1.0.0",
+  "description": "Physics Origin — Classical Physics CAE & Simulation Studio",
+  "author": "nhlrq9145-dev",
+  "license": "UNLICENSED",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke-test",
+    "dist:win": "electron-builder --win",
+    "pack:win": "electron-builder --win --dir"
+  },
+  "build": {
+    "appId": "com.physicsorigin.studio",
+    "productName": "Physics Origin",
+    "copyright": "Copyright © 2026 nhlrq9145-dev. All rights reserved.",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Physics Origin",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "artifactName": "Physics-Origin-${version}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Physics-Origin-${version}-Portable.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "electron-builder": "^26.18.0"
+  }
+}

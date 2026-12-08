@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="obsidian" class="is-desktop">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>Physics Origin</title>
+  <link rel="icon" type="image/png" href="../../assets/icon-64.png" />
+  <link rel="stylesheet" href="styles/studio.css" />
+</head>
+<body>
+  <!-- Top Blender-Style Header Bar -->
+  <header id="topbar">
+    <div class="topbar-left">
+      <div class="app-brand">
+        <img class="brand-icon" src="../../assets/icon-64.png" alt="Physics Origin" draggable="false" />
+        <span class="brand-title">Physics Origin</span>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <div class="menu-group">
+        <label class="select-wrap" data-title-zh="加载经典物理五大支柱（力·热·波·电·光）标准实验模型或空白工作台" data-title-en="Load canonical Classical Physics models (Mechanics, Thermo, Waves, EM, Optics) or blank workbench" title="加载经典物理五大支柱（力·热·波·电·光）标准实验模型或空白工作台">
+          <span class="select-prefix" data-i18n-zh="模型库" data-i18n-en="Models">模型库</span>
+          <select id="template-select">
+            <optgroup label="一 · 几何光学、折射全反射与色散专题">
+              <option value="prism_dispersion" selected>牛顿三棱镜白光色散 · 柯西定律彩虹光谱分离</option>
+              <option value="lens_mirror_optics">球面凹凸透镜组与凹面镜 · 平行光束聚焦成像</option>
+              <option value="total_internal_reflection">斯涅尔全反射临界角与光导纤维波导传光</option>
+            </optgroup>
+            <optgroup label="二 · 热学、气体动理论与统计物理专题">
+              <option value="adiabatic_piston_gas">绝热气缸活塞压缩气体 · 做功升温与能量守恒</option>
+              <option value="brownian_equipartition">布朗运动随机游走 · 双组分气体能量均分定理</option>
+              <option value="lennard_jones_crystal">伦纳德-琼斯分子动力学 · 晶格热振动与撞击熔化</option>
+            </optgroup>
+            <optgroup label="三 · 机械波、声学多普勒与相干干涉专题">
+              <option value="string_standing_wave">张紧弦横波传播 · 固定端反相反射与驻波本征模</option>
+              <option value="wave_impedance_chain">一维双介质声子链 · 波阻抗突变界面反射与透射</option>
+              <option value="doppler_mach_cone">声学多普勒效应与超音速马赫锥激波包络</option>
+              <option value="double_slit_interference">双波源相干叠加 · 二维干涉条纹与节线双曲线</option>
+            </optgroup>
+            <optgroup label="四 · 有界电磁场、电磁感应与等离子体漂移">
+              <option value="velocity_selector">速度选择器与质谱仪 · 正交场选速与同位素分离</option>
+              <option value="cyclotron_accel">劳伦斯回旋加速器 · 双D磁场与交变电场加速</option>
+              <option value="capacitor_railgun">电容器放电电磁轨道炮 · 静电能转化与收尾速度</option>
+              <option value="em_rail_single">单导体棒切割磁感线 · 恒力牵引与收尾速度</option>
+              <option value="em_rail_double">双导体棒切割磁感线 · 安培力耦合与动量守恒</option>
+              <option value="exb_trochoid_drift">正交电磁场摆线漂移与非均匀磁场梯度漂移 (∇B)</option>
+              <option value="rutherford_cyclotron">卢瑟福库仑散射与有心静电场</option>
+            </optgroup>
+            <optgroup label="五 · 传送带、板块摩擦与流体空气动力学">
+              <option value="conveyor_horiz">水平传送带模型 · 无初速滑上加速至共速与划痕</option>
+              <option value="conveyor_incline">倾斜传送带模型 · 斜向上输送与反向往复临界</option>
+              <option value="plank_block">经典滑块-木板模型 · 相对滑行共速与动量守恒</option>
+              <option value="magnus_aerodynamics">马格努斯效应弧线球 · 伯努利旋转升力对照</option>
+              <option value="buoyancy_osc">阿基米德静浮力 · 理想无损浮体简谐沉浮</option>
+            </optgroup>
+            <optgroup label="六 · 动量守恒、变质量反冲、打击中心与碰撞">
+              <option value="workbench">理想综合实验台 · 弹性碰撞与简谐弹簧</option>
+              <option value="empty">空白理想工程台 (自由建模 · 默认无损耗)</option>
+              <option value="elastic_momentum">二维完全弹性斜碰与等质量正碰</option>
+              <option value="newtons_cradle">五球牛顿摆 · 一维弹性动量波传递</option>
+              <option value="ballistic_pendulum">子弹打木块冲击摆 · 完全非弹性俘获与摆升</option>
+              <option value="center_of_percussion">刚体复摆与打击中心 · 2/3L处零支反力冲击对照</option>
+              <option value="rocket_propulsion">齐奥尔科夫斯基反冲推进 · 多级喷射动量守恒</option>
+            </optgroup>
+            <optgroup label="七 · 曲线轨道、刚体机构、简正模与混沌振动">
+              <option value="loop_coaster">竖直圆环过山车 · 最高点临界速度 v=√(5gR)</option>
+              <option value="rope_vs_rod">竖直圆周对比 · 轻绳最高点脱轨 vs 轻杆支撑</option>
+              <option value="movable_bowl">自由可动光滑半圆槽 · 水平动量与能量双守恒</option>
+              <option value="dome_detach">光滑凸半球面滑落 · cosθ=2/3 脱离临界角</option>
+              <option value="incline_wedge">自由可动光滑楔形劈 · 斜面反冲动量守恒</option>
+              <option value="projectile">理想斜抛弹道 · 30°/45°/60° 等速率发射</option>
+              <option value="coupled_modes">双振子耦合振动 · 简正模拍频能量交替</option>
+              <option value="forced_resonance">受迫简谐振动 · 正弦激励力共振放大</option>
+              <option value="double_pendulum">拉格朗日双摆 · 非线性混沌与扭簧摆</option>
+              <option value="slider_crank">曲柄滑块与齿轮啮合传动机构</option>
+              <option value="atwood">阿特伍德定滑轮机与胡克弹簧振子</option>
+              <option value="incline_pulley">斜面-定滑轮连接体系统</option>
+              <option value="linkage">曲柄摇杆四连杆机构</option>
+              <option value="rolling_race">转动惯量对照 · 滑块 vs 实心柱 vs 空心环</option>
+            </optgroup>
+            <optgroup label="八 · 天体万有引力、引力弹弓与非惯性参考系">
+              <option value="kepler_orbit">开普勒有心引力 · 椭圆轨道与角动量守恒</option>
+              <option value="gravity_slingshot">行星引力弹弓效应 · 木星借力加速飞掠</option>
+              <option value="lagrange_trojan">限制性三体拉格朗日点 · L4等边三角特洛伊伴星</option>
+              <option value="three_body_fig8">三体问题 · 陈氏无穷八字周期编舞轨道</option>
+              <option value="coriolis_frame">旋转非惯性参考系 · 科里奥利偏转与傅科玫瑰</option>
+            </optgroup>
+          </select>
+        </label>
+
+        <button id="btn-clear-scene" class="top-btn" data-i18n-zh="新建" data-i18n-en="New" data-title-zh="新建空白理想工程台 (Ctrl+N)" data-title-en="New Blank Ideal Workbench (Ctrl+N)" title="新建空白理想工程台 (Ctrl+N)">新建</button>
+        <button id="btn-import-json" class="top-btn" data-i18n-zh="打开" data-i18n-en="Open" data-title-zh="打开本地工程文件 .phso / .json (Ctrl+O)" data-title-en="Open Project File .phso / .json (Ctrl+O)" title="打开本地工程文件 .phso / .json (Ctrl+O)">打开</button>
+        <button id="btn-export-json" class="top-btn" data-i18n-zh="保存" data-i18n-en="Save" data-title-zh="保存当前工程文件 (Ctrl+S / Ctrl+Shift+S 另存为)" data-title-en="Save Current Project (Ctrl+S / Ctrl+Shift+S Save As)" title="保存当前工程文件 (Ctrl+S / Ctrl+Shift+S 另存为)">保存</button>
+        <button id="btn-snapshot" class="top-btn" data-i18n-zh="截图" data-i18n-en="Shot" data-title-zh="导出高清仿真视口截图 PNG (F12)" data-title-en="Export High-DPI Viewport Snapshot PNG (F12)" title="导出高清仿真视口截图 PNG (F12)">截图</button>
+        <button id="btn-undo" class="top-btn" data-i18n-zh="撤销" data-i18n-en="Undo" data-title-zh="撤销上一步操作 (Ctrl+Z)" data-title-en="Undo Last Edit (Ctrl+Z)" title="撤销上一步操作 (Ctrl+Z)">撤销</button>
+      </div>
+    </div>
+
+    <!-- Center Mode Pill -->
+    <div class="topbar-center">
+      <div id="mode-badge" class="mode-badge edit">
+        <span class="mode-dot"></span>
+        <span id="mode-text">搭建编辑态 · EDIT (t = 0)</span>
+      </div>
+    </div>
+
+    <!-- Right Viewport Overlays -->
+    <div class="topbar-right">
+      <div class="overlay-pills" role="group" aria-label="Viewport Overlays">
+        <button id="ov-grid" class="ov-btn active" data-i18n-zh="网格" data-i18n-en="Grid" data-title-zh="显示米制坐标网格与标尺" data-title-en="Show Metric Coordinate Grid & Scale Bar" title="显示米制坐标网格与标尺">网格</button>
+        <button id="ov-snap" class="ov-btn active" data-i18n-zh="吸附" data-i18n-en="Snap" data-title-zh="网格吸附 (按住 Alt 临时切换)" data-title-en="Snap to Metric Grid (Hold Alt to toggle)" title="网格吸附 (按住 Alt 临时切换)">吸附</button>
+        <button id="ov-vel" class="ov-btn active" data-i18n-zh="速度 v" data-i18n-en="Vel v" data-title-zh="显示速度矢量 v (m/s)" data-title-en="Show Velocity Vectors v (m/s)" title="显示速度矢量 v (m/s)">速度 v</button>
+        <button id="ov-force" class="ov-btn active" data-i18n-zh="受力 F/N" data-i18n-en="Force" data-title-zh="显示外力 F、支持力 N 与摩擦力 f" data-title-en="Show External Force F, Normal N & Friction f" title="显示外力 F、支持力 N 与摩擦力 f">受力 F/N</button>
+        <button id="ov-com" class="ov-btn" data-i18n-zh="质心系 CM" data-i18n-en="CM" data-title-zh="显示系统总质心 CM 并开启质心参考系跟随" data-title-en="Show System Center of Mass & Follow CM Frame" title="显示系统总质心 CM 并开启质心参考系跟随">质心系 CM</button>
+        <button id="ov-trails" class="ov-btn active" data-i18n-zh="轨迹" data-i18n-en="Trails" data-title-zh="显示质心运动轨迹丝带" data-title-en="Show Center-of-Mass Motion Trails" title="显示质心运动轨迹丝带">轨迹</button>
+        <button id="ov-chart" class="ov-btn active" data-i18n-zh="示波器" data-i18n-en="Scope" data-title-zh="开启实时守恒律与运动学示波器" data-title-en="Toggle Live Conservation & Kinematics Oscilloscope" title="开启实时守恒律与运动学示波器">示波器</button>
+      </div>
+      <div class="topbar-divider"></div>
+      <button id="btn-theme" class="top-btn icon-only" data-title-zh="切换深空黑曜 / 工程蓝图浅色主题" data-title-en="Toggle Obsidian Dark / Blueprint Light Theme" title="切换深空黑曜 / 工程蓝图浅色主题">◐</button>
+      <button id="btn-settings" class="top-btn icon-only" data-title-zh="系统设置与语言切换 (Ctrl+,)" data-title-en="Preferences & Language Settings (Ctrl+,)" title="系统设置与语言切换 (Ctrl+,)" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace Area -->
+  <div id="workspace">
+    <!-- Left Blender Tool Shelf (T-Panel) -->
+    <aside id="toolshelf" aria-label="Modeling & Joint Tool Shelf">
+      <div class="tool-section-label" data-i18n-zh="变换" data-i18n-en="XFORM">变换</div>
+      <button class="tool-btn active" data-tool="select" data-title-zh="选择 / 移动 / 旋转变换工具 (V)" data-title-en="Select / Move / Rotate Gizmo Tool (V)" title="选择 / 移动 / 旋转变换工具 (V)">
+        <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6.5 2L9 19.5 5 3z"/></svg>
+        <span data-i18n-zh="选择" data-i18n-en="Select">选择</span>
+        <kbd>V</kbd>
+      </button>
+
+      <div class="tool-section-label" data-i18n-zh="图元" data-i18n-en="BODIES">图元</div>
+      <button class="tool-btn" data-tool="particle" data-title-zh="点击放置理想质点 / 拖拽直接赋予初速度 (M)" data-title-en="Click to place ideal particle / Drag to launch with v₀ (M)" title="点击放置理想质点 / 拖拽直接赋予初速度 (M)">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="8" stroke-dasharray="2 3"/></svg>
+        <span data-i18n-zh="质点" data-i18n-en="Particle">质点</span>
+        <kbd>M</kbd>
+      </button>
+      <button class="tool-btn" data-tool="box" data-title-zh="拖拽绘制矩形刚体 / 斜面导轨 · Shift 固定 (B)" data-title-en="Drag to draw Box / Ramp · Hold Shift for Static (B)" title="拖拽绘制矩形刚体 / 斜面导轨 · Shift 固定 (B)">
+        <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
+        <span data-i18n-zh="矩形" data-i18n-en="Box">矩形</span>
+        <kbd>B</kbd>
+      </button>
+      <button class="tool-btn" data-tool="circle" data-title-zh="拖拽绘制实心圆柱 / 空心薄环 · Shift 固定 (C)" data-title-en="Drag to draw Solid Cylinder / Hollow Hoop · Shift for Static (C)" title="拖拽绘制实心圆柱 / 空心薄环 · Shift 固定 (C)">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>
+        <span data-i18n-zh="圆体" data-i18n-en="Circle">圆体</span>
+        <kbd>C</kbd>
+      </button>
+      <button class="tool-btn" data-tool="wedge" data-title-zh="拖拽绘制直角楔形劈 / 正多边形 · Shift 固定 (W)" data-title-en="Drag to draw Right Wedge / Regular Polygon · Shift for Static (W)" title="拖拽绘制直角楔形劈 / 正多边形 · Shift 固定 (W)">
+        <svg viewBox="0 0 24 24"><polygon points="4,18 20,18 4,6"/></svg>
+        <span data-i18n-zh="劈/多边" data-i18n-en="Wedge">劈/多边</span>
+        <kbd>W</kbd>
+      </button>
+      <button class="tool-btn" data-tool="arc" data-title-zh="拖拽绘制光滑圆弧轨道 / 半圆槽 / 过山车环 · Shift 固定 (A)" data-title-en="Drag to draw Circular Arc Track / Bowl / Loop · Shift for Static (A)" title="拖拽绘制光滑圆弧轨道 / 半圆槽 / 过山车环 · Shift 固定 (A)">
+        <svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 0 16 0"/></svg>
+        <span data-i18n-zh="圆弧轨" data-i18n-en="Arc">圆弧轨</span>
+        <kbd>A</kbd>
+      </button>
+      <button class="tool-btn accent-amber" data-tool="conveyor" data-title-zh="拖拽两端点创建水平或倾斜传送带模型 (T)" data-title-en="Drag endpoints to create Horizontal or Inclined Conveyor Belt (T)" title="拖拽两端点创建水平或倾斜传送带模型 (T)">
+        <svg viewBox="0 0 24 24"><rect x="2" y="8" width="20" height="8" rx="4"/><circle cx="6" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+        <span data-i18n-zh="传送带" data-i18n-en="Belt">传送带</span>
+        <kbd>T</kbd>
+      </button>
+      <button class="tool-btn accent-cyan" data-tool="field" data-title-zh="框选绘制有界匀强磁场 / 匀强电场 / 复合场区 (E)" data-title-en="Drag box to create Bounded Magnetic / Electric / Crossed Field Zone (E)" title="框选绘制有界匀强磁场 / 匀强电场 / 复合场区 (E)">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" stroke-dasharray="3 2"/><path d="M9 10l4 4M13 10l-4 4"/></svg>
+        <span data-i18n-zh="电磁区" data-i18n-en="EM Zone">电磁区</span>
+        <kbd>E</kbd>
+      </button>
+      <button class="tool-btn accent-amber" data-tool="optics" data-title-zh="拖拽放置激光束 / 平行准直光束 / 白光色散光源 (O)" data-title-en="Drag to aim Laser Ray / Collimated Beam / White-Light Source (O)" title="拖拽放置激光束 / 平行准直光束 / 白光色散光源 (O)">
+        <svg viewBox="0 0 24 24"><rect x="2" y="9" width="6" height="6" rx="1"/><line x1="8" y1="12" x2="22" y2="12"/><line x1="8" y1="10" x2="21" y2="6"/><line x1="8" y1="14" x2="21" y2="18"/></svg>
+        <span data-i18n-zh="光束源" data-i18n-en="Optics">光束源</span>
+        <kbd>O</kbd>
+      </button>
+
+      <div class="tool-section-label" data-i18n-zh="载荷" data-i18n-en="LOADS">载荷</div>
+      <button class="tool-btn accent-cyan" data-tool="velocity" data-title-zh="拖拽赋予初速度矢量 v₀ (U)" data-title-en="Drag from body to assign Initial Velocity Vector v₀ (U)" title="拖拽赋予初速度矢量 v₀ (U)">
+        <svg viewBox="0 0 24 24"><path d="M4 18L19 6M19 6h-7M19 6v7"/></svg>
+        <span data-i18n-zh="初速度" data-i18n-en="Velocity">初速度</span>
+        <kbd>U</kbd>
+      </button>
+      <button class="tool-btn accent-amber" data-tool="force" data-title-zh="拖拽施加恒力 / 随体推力 / 简谐交变激励力 F (F)" data-title-en="Drag to apply Constant / Follower / Harmonic Force F (F)" title="拖拽施加恒力 / 随体推力 / 简谐交变激励力 F (F)">
+        <svg viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/><circle cx="4" cy="12" r="2"/></svg>
+        <span data-i18n-zh="施力" data-i18n-en="Force">施力</span>
+        <kbd>F</kbd>
+      </button>
+
+      <div class="tool-section-label" data-i18n-zh="运动副" data-i18n-en="JOINTS">运动副</div>
+      <button class="tool-btn" data-tool="pin" data-title-zh="转动铰链 / 扭转弹簧 / 伺服电机 (J)" data-title-en="Revolute Pin Joint / Torsion Spring / Servo Motor (J)" title="转动铰链 / 扭转弹簧 / 伺服电机 (J)">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M7 19l5-6 5 6H7z"/></svg>
+        <span data-i18n-zh="铰/扭簧" data-i18n-en="Pin/Motor">铰/扭簧</span>
+        <kbd>J</kbd>
+      </button>
+      <button class="tool-btn" data-tool="prismatic" data-title-zh="拖拽定义棱柱直线导轨副 / 销槽副 (G)" data-title-en="Drag to define Prismatic Linear Slider Guide Joint (G)" title="拖拽定义棱柱直线导轨副 / 销槽副 (G)">
+        <svg viewBox="0 0 24 24"><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><rect x="9" y="7" width="6" height="10" rx="1"/></svg>
+        <span data-i18n-zh="导轨副" data-i18n-en="Slider">导轨副</span>
+        <kbd>G</kbd>
+      </button>
+      <button class="tool-btn" data-tool="weld" data-title-zh="点击刚性固接两物体 / 可设断裂阈值 (K)" data-title-en="Rigidly Weld two overlapping bodies / Optional Break Force (K)" title="点击刚性固接两物体 / 可设断裂阈值 (K)">
+        <svg viewBox="0 0 24 24"><path d="M8 8l8 8M16 8l-8 8"/><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+        <span data-i18n-zh="固接" data-i18n-en="Weld">固接</span>
+        <kbd>K</kbd>
+      </button>
+      <button class="tool-btn" data-tool="spring" data-title-zh="连接两点创建理想无损胡克弹簧 (S)" data-title-en="Connect two points with an Ideal Lossless Hookean Spring (S)" title="连接两点创建理想无损胡克弹簧 (S)">
+        <svg viewBox="0 0 24 24"><path d="M4 12h3l2-4 3 8 3-8 2 4h3"/></svg>
+        <span data-i18n-zh="弹簧" data-i18n-en="Spring">弹簧</span>
+        <kbd>S</kbd>
+      </button>
+      <button class="tool-btn" data-tool="rod" data-title-zh="连接两点创建无质量刚杆 / 单向轻绳 (L)" data-title-en="Connect two points with a Massless Rigid Rod / Unilateral Rope (L)" title="连接两点创建无质量刚杆 / 单向轻绳 (L)">
+        <svg viewBox="0 0 24 24"><line x1="5" y1="19" x2="19" y2="5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="5" r="2.5"/></svg>
+        <span data-i18n-zh="刚杆/绳" data-i18n-en="Rod/Rope">刚杆/绳</span>
+        <kbd>L</kbd>
+      </button>
+      <button class="tool-btn" data-tool="pulley" data-title-zh="连接两悬挂体创建定滑轮组，或连接两铰接轮创建啮合齿轮副 (P)" data-title-en="Connect two bodies for Fixed Pulley, or two pinned wheels for Gear Pair (P)" title="连接两悬挂体创建定滑轮组，或连接两铰接轮创建啮合齿轮副 (P)">
+        <svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3.5"/><circle cx="16" cy="8" r="3.5"/><path d="M8 4.5h8M4.5 8v10M19.5 8v8"/></svg>
+        <span data-i18n-zh="滑轮/齿" data-i18n-en="Pulley">滑轮/齿</span>
+        <kbd>P</kbd>
+      </button>
+    </aside>
+
+    <!-- Center Interactive 2D CAD + Physics Viewport -->
+    <main id="viewport-wrap">
+      <canvas id="viewport-canvas"></canvas>
+
+      <div id="viewport-hud-top">
+        <span id="tool-prompt">选择/变换 (V)：点击选中对象 · 拖拽红/绿轴或圆环平移旋转 · 也可直接拖拽速度/外力箭头端点</span>
+      </div>
+
+      <!-- Floating Live Telemetry Oscilloscope -->
+      <section id="oscilloscope-card" aria-label="Live Telemetry Oscilloscope">
+        <div class="osc-header">
+          <div class="osc-tabs">
+            <button class="osc-tab active" data-mode="energy" data-i18n-zh="能量守恒" data-i18n-en="Energy">能量守恒</button>
+            <button class="osc-tab" data-mode="momentum" data-i18n-zh="动量守恒" data-i18n-en="Momentum">动量守恒</button>
+            <button class="osc-tab" data-mode="kinematics" data-i18n-zh="运动学" data-i18n-en="Kinematics">运动学</button>
+          </div>
+          <span id="osc-readout" class="osc-readout">ΔE 0.000%</span>
+        </div>
+        <canvas id="osc-canvas" width="340" height="112"></canvas>
+        <div id="osc-legend" class="osc-legend">
+          <span><i style="background:#38d9f5"></i>动能 Ek</span>
+          <span><i style="background:#f5ae52"></i>势能 Ep</span>
+          <span><i style="background:#a78bfa"></i>弹性 Es</span>
+          <span><i style="background:#fb7185"></i>耗散 Q</span>
+          <span><i style="background:var(--text-main)"></i>总机械能 E</span>
+        </div>
+      </section>
+
+      <div id="viewport-hud-bottom">
+        <span id="cursor-coords">X: 0.00 m &nbsp; Y: 0.00 m</span>
+        <span class="hud-sep">|</span>
+        <span id="zoom-readout">比例 72 px/m</span>
+        <button id="btn-reset-view" class="mini-hud-btn" data-i18n-zh="归中视角" data-i18n-en="Reset View" data-title-zh="视角归中 (Home)" data-title-en="Center Camera View (Home)" title="视角归中 (Home)">归中视角</button>
+      </div>
+    </main>
+
+    <!-- Right Blender Properties & Outliner Panel -->
+    <aside id="inspector" aria-label="Inspector & Global Force Fields">
+      <div class="panel-tabs">
+        <button class="panel-tab active" data-tab="object" data-i18n-zh="物体与约束属性" data-i18n-en="Inspector">物体与约束属性</button>
+        <button class="panel-tab" data-tab="scene" data-i18n-zh="大纲与全局力场" data-i18n-en="Outliner & Fields">大纲与全局力场</button>
+      </div>
+
+      <!-- TAB 1: Selected Object / Constraint Inspector -->
+      <div id="tab-object" class="panel-body">
+        <div id="inspector-empty" class="empty-hint hidden">
+          <p class="empty-title" data-i18n-zh="未选中对象" data-i18n-en="No Object Selected">未选中对象</p>
+          <p class="empty-desc" data-i18n-zh="点击任一质点、刚体、圆弧轨、弹簧、导轨副、齿轮或外力矢量，即可编辑其 SI 物理参数（默认无摩擦、完全弹性无损耗）。" data-i18n-en="Click any particle, rigid body, curved track, spring, joint, optical source, or force vector to inspect and edit its SI parameters (lossless ideal physics by default).">点击任一质点、刚体、圆弧轨、弹簧、导轨副、齿轮或外力矢量，即可编辑其 SI 物理参数（默认无摩擦、完全弹性无损耗）。</p>
+        </div>
+
+        <div id="inspector-content"></div>
+      </div>
+
+      <!-- TAB 2: Scene Outliner & Comprehensive Force Fields -->
+      <div id="tab-scene" class="panel-body hidden">
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="场景对象大纲 (Outliner)" data-i18n-en="Scene Outliner">场景对象大纲 (Outliner)</div>
+          <div id="outliner-list" class="outliner-list"></div>
+        </div>
+
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="均匀重力场与求解器精度" data-i18n-en="Uniform Gravity & Solver Rate">均匀重力场与求解器精度</div>
+          <div class="prop-grid-2">
+            <label class="prop-field">
+              <span data-i18n-zh="重力 gx (m/s²)" data-i18n-en="Gravity gx (m/s²)">重力 gx (m/s²)</span>
+              <input id="world-gx" type="number" step="0.1" value="0.00" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="重力 gy (m/s²)" data-i18n-en="Gravity gy (m/s²)">重力 gy (m/s²)</span>
+              <input id="world-gy" type="number" step="0.1" value="-9.81" />
+            </label>
+          </div>
+          <div class="quick-chip-row">
+            <button class="mini-chip" data-grav="0,-9.81" data-i18n-zh="地球 -9.81" data-i18n-en="Earth -9.81">地球 -9.81</button>
+            <button class="mini-chip" data-grav="0,-1.62" data-i18n-zh="月球 -1.62" data-i18n-en="Moon -1.62">月球 -1.62</button>
+            <button class="mini-chip" data-grav="0,0" data-i18n-zh="零重力 0" data-i18n-en="Zero-G 0">零重力 0</button>
+          </div>
+
+          <div class="prop-grid-2" style="margin-top:8px">
+            <label class="prop-field">
+              <span data-i18n-zh="空气阻力系数 γ" data-i18n-en="Air Drag γ">空气阻力系数 γ</span>
+              <input id="world-drag" type="number" step="0.02" min="0" max="5" value="0.00" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="RATTLE 频率" data-i18n-en="RATTLE Rate">RATTLE 频率</span>
+              <select id="world-substeps">
+                <option value="36" data-i18n-zh="2160 Hz (标准)" data-i18n-en="2160 Hz (Standard)">2160 Hz (标准)</option>
+                <option value="60" selected data-i18n-zh="3600 Hz (精密)" data-i18n-en="3600 Hz (High)">3600 Hz (精密)</option>
+                <option value="90" data-i18n-zh="5400 Hz (极精密)" data-i18n-en="5400 Hz (Ultra)">5400 Hz (极精密)</option>
+                <option value="120" data-i18n-zh="7200 Hz (科研级)" data-i18n-en="7200 Hz (Research)">7200 Hz (科研级)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Non-Inertial Rotating Reference Frame -->
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="非惯性旋转参考系 (离心力 + 科里奥利力)" data-i18n-en="Rotating Reference Frame (Centrifugal & Coriolis)">非惯性旋转参考系 (离心力 + 科里奥利力)</div>
+          <div class="prop-grid-1">
+            <label class="prop-field">
+              <span data-i18n-zh="参考系旋转角速度 Ω (rad/s，逆时针为正)" data-i18n-en="Frame Angular Velocity Ω (rad/s, +CCW)">参考系旋转角速度 Ω (rad/s，逆时针为正)</span>
+              <input id="world-omega" type="number" step="0.2" value="0.00" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Central Gravitation, Coulomb & Magnetic Lorentz Fields -->
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="万有引力与电磁洛伦兹场" data-i18n-en="Universal Gravitation & Electromagnetic Fields">万有引力与电磁洛伦兹场</div>
+          <label class="checkbox-row">
+            <input id="world-nbody" type="checkbox" />
+            <span data-i18n-zh="开启刚体间万有引力 (-G·m₁m₂/r²)" data-i18n-en="Enable N-Body Gravitation (-G·m₁m₂/r²)">开启刚体间万有引力 (-G·m₁m₂/r²)</span>
+          </label>
+          <div id="nbody-g-row" class="prop-grid-1 hidden" style="margin-top:5px">
+            <label class="prop-field">
+              <span data-i18n-zh="引力常数 G" data-i18n-en="Gravitational Constant G">引力常数 G</span>
+              <input id="world-G" type="number" step="1" min="0.1" value="8.0" />
+            </label>
+          </div>
+
+          <label class="checkbox-row" style="margin-top:7px">
+            <input id="world-coulomb" type="checkbox" />
+            <span data-i18n-zh="开启电荷间库仑静电力 (kₑ·q₁q₂/r²)" data-i18n-en="Enable Coulomb Electrostatics (kₑ·q₁q₂/r²)">开启电荷间库仑静电力 (kₑ·q₁q₂/r²)</span>
+          </label>
+          <div id="coulomb-k-row" class="prop-grid-1 hidden" style="margin-top:5px">
+            <label class="prop-field">
+              <span data-i18n-zh="静电力常数 kₑ" data-i18n-en="Coulomb Constant kₑ">静电力常数 kₑ</span>
+              <input id="world-kcoulomb" type="number" step="2" min="0.1" value="20.0" />
+            </label>
+          </div>
+
+          <div class="prop-grid-3" style="margin-top:8px">
+            <label class="prop-field">
+              <span data-i18n-zh="电场 Ex" data-i18n-en="E-Field Ex">电场 Ex</span>
+              <input id="world-ex" type="number" step="0.5" value="0.0" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="电场 Ey" data-i18n-en="E-Field Ey">电场 Ey</span>
+              <input id="world-ey" type="number" step="0.5" value="0.0" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="匀强磁场 Bz(T)" data-i18n-en="Magnetic Bz (T)">匀强磁场 Bz(T)</span>
+              <input id="world-bz" type="number" step="0.2" value="0.00" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Archimedes Fluid Buoyancy Layer -->
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="阿基米德静浮力流体层" data-i18n-en="Archimedes Fluid Buoyancy Layer">阿基米德静浮力流体层</div>
+          <label class="checkbox-row">
+            <input id="world-buoyancy" type="checkbox" />
+            <span data-i18n-zh="启用流体半空间浮力 (默认无黏性无损)" data-i18n-en="Enable Fluid Half-Space Buoyancy (Inviscid Default)">启用流体半空间浮力 (默认无黏性无损)</span>
+          </label>
+          <div id="buoyancy-rows" class="prop-grid-3 hidden" style="margin-top:6px">
+            <label class="prop-field">
+              <span data-i18n-zh="液面高度 y(m)" data-i18n-en="Surface y (m)">液面高度 y(m)</span>
+              <input id="world-fluid-y" type="number" step="0.2" value="1.8" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="流体密度 ρf" data-i18n-en="Density ρf">流体密度 ρf</span>
+              <input id="world-fluid-rho" type="number" step="1" min="0.5" value="14.0" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="流体阻尼 cf" data-i18n-en="Fluid Drag cf">流体阻尼 cf</span>
+              <input id="world-fluid-drag" type="number" step="0.1" min="0" value="0.00" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Thermodynamics & Molecular Dynamics: Lennard-Jones 12-6 Potential -->
+        <div class="prop-section">
+          <div class="section-header" data-i18n-zh="热学与分子动力学 (Lennard-Jones 12-6)" data-i18n-en="Molecular Dynamics (Lennard-Jones 12-6)">热学与分子动力学 (Lennard-Jones 12-6)</div>
+          <label class="checkbox-row">
+            <input id="world-lj" type="checkbox" />
+            <span data-i18n-zh="启用质点间 L-J 分子势 4ε[(σ/r)¹²-(σ/r)⁶]" data-i18n-en="Enable L-J Pair Potential 4ε[(σ/r)¹²-(σ/r)⁶]">启用质点间 L-J 分子势 4ε[(σ/r)¹²-(σ/r)⁶]</span>
+          </label>
+          <div id="lj-rows" class="prop-grid-2 hidden" style="margin-top:6px">
+            <label class="prop-field">
+              <span data-i18n-zh="势阱深度 ε (J)" data-i18n-en="Well Depth ε (J)">势阱深度 ε (J)</span>
+              <input id="world-lj-eps" type="number" step="0.2" min="0.05" value="1.6" />
+            </label>
+            <label class="prop-field">
+              <span data-i18n-zh="分子直径 σ (m)" data-i18n-en="Diameter σ (m)">分子直径 σ (m)</span>
+              <input id="world-lj-sigma" type="number" step="0.02" min="0.15" value="0.44" />
+            </label>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Bottom Blender Timeline & Simulation Transport Bar -->
+  <footer id="timeline-bar">
+    <div class="transport-controls">
+      <button id="btn-rewind" class="trans-btn" data-title-zh="重置回搭建初态 t = 0.00s (Shift+R)" data-title-en="Rewind to Authoring State t = 0.00s (Shift+R)" title="重置回搭建初态 t = 0.00s (Shift+R)">
+        <svg viewBox="0 0 24 24" width="15" height="15"><path d="M6 6v12M18 6l-9 6 9 6V6z"/></svg>
+        <span data-i18n-zh="回初态" data-i18n-en="Rewind">回初态</span>
+      </button>
+      <button id="btn-play" class="trans-btn primary" data-title-zh="运行 / 暂停物理仿真 (Space)" data-title-en="Run / Pause Simulation (Space)" title="运行 / 暂停物理仿真 (Space)">
+        <svg id="icon-play" viewBox="0 0 24 24" width="15" height="15"><polygon points="7,5 19,12 7,19" fill="currentColor"/></svg>
+        <svg id="icon-pause" class="hidden" viewBox="0 0 24 24" width="15" height="15"><rect x="6" y="5" width="4" height="14" fill="currentColor"/><rect x="14" y="5" width="4" height="14" fill="currentColor"/></svg>
+        <span id="play-label" data-i18n-zh="运行仿真" data-i18n-en="Simulate">运行仿真</span>
+      </button>
+      <button id="btn-step" class="trans-btn" data-title-zh="单步推进 Δt = 1/60 s (.)" data-title-en="Single Frame Step Δt = 1/60 s (.)" title="单步推进 Δt = 1/60 s (.)">
+        <svg viewBox="0 0 24 24" width="15" height="15"><polygon points="5,6 14,12 5,18" fill="currentColor"/><line x1="18" y1="6" x2="18" y2="18"/></svg>
+        <span data-i18n-zh="单步" data-i18n-en="Step">单步</span>
+      </button>
+
+      <select id="sim-speed" class="speed-select" data-title-zh="仿真时间倍率" data-title-en="Simulation Time Scale" title="仿真时间倍率">
+        <option value="0.1" data-i18n-zh="0.1× 慢镜" data-i18n-en="0.1× Slow">0.1× 慢镜</option>
+        <option value="0.25" data-i18n-zh="0.25× 慢放" data-i18n-en="0.25× Quarter">0.25× 慢放</option>
+        <option value="0.5" data-i18n-zh="0.5× 半速" data-i18n-en="0.5× Half">0.5× 半速</option>
+        <option value="1" selected data-i18n-zh="1.0× 实时" data-i18n-en="1.0× Real-Time">1.0× 实时</option>
+        <option value="2" data-i18n-zh="2.0× 倍速" data-i18n-en="2.0× Fast">2.0× 倍速</option>
+      </select>
+    </div>
+
+    <div class="timeline-scrubber-wrap">
+      <span id="time-current" class="time-code">t = 0.000 s</span>
+      <input id="timeline-slider" type="range" min="0" max="0" step="1" value="0" data-title-zh="拖拽回放任意历史帧" data-title-en="Scrub back to any recorded simulation frame" title="拖拽回放任意历史帧" />
+      <span id="time-max" class="time-code muted">0.00 s</span>
+    </div>
+
+    <div class="timeline-stats">
+      <span id="stat-conservation">ΔE 0.000% · P(0.0, 0.0)</span>
+      <span class="hud-sep">|</span>
+      <span id="stat-counts">刚体 0 · 约束 0</span>
+      <span class="hud-sep">|</span>
+      <span id="stat-solver">3600 Hz RATTLE</span>
+    </div>
+  </footer>
+
+  <!-- Preferences & Language Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="settings-dialog">
+      <div class="settings-header">
+        <div class="settings-title-wrap">
+          <img src="../../assets/icon-64.png" alt="" class="settings-logo" draggable="false" />
+          <div>
+            <h2 id="settings-title" data-i18n-zh="系统设置与偏好" data-i18n-en="Preferences & Settings">系统设置与偏好</h2>
+            <p class="settings-subtitle" data-i18n-zh="所有更改即时生效并自动持久化保存 · 快捷键 Ctrl+," data-i18n-en="Changes apply live and persist automatically · Shortcut Ctrl+,">所有更改即时生效并自动持久化保存 · 快捷键 Ctrl+,</p>
+          </div>
+        </div>
+        <button id="btn-close-settings" class="settings-close-btn" data-title-zh="关闭设置 (Esc)" data-title-en="Close Settings (Esc)" title="关闭设置 (Esc)">×</button>
+      </div>
+
+      <div class="settings-body">
+        <!-- Group 1: Interface & Language -->
+        <section class="settings-group">
+          <div class="settings-group-title" data-i18n-zh="界面与语言" data-i18n-en="Interface & Language">界面与语言</div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="界面显示语言 / Language" data-i18n-en="Display Language / 界面语言">界面显示语言 / Language</div>
+              <div class="settings-row-desc" data-i18n-zh="即时切换菜单、48个物理模型库、工具箱、属性面板与示波器语言" data-i18n-en="Live-translate menus, all 48 preset models, tools, inspector, and oscilloscope">即时切换菜单、48个物理模型库、工具箱、属性面板与示波器语言</div>
+            </div>
+            <select id="set-lang" class="settings-control">
+              <option value="zh-CN">简体中文 (Chinese)</option>
+              <option value="en-US">English (US)</option>
+            </select>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="界面字号比例" data-i18n-en="UI Font Scale">界面字号比例</div>
+              <div class="settings-row-desc" data-i18n-zh="全局缩放属性面板、输入框、遥测表与控件字体大小" data-i18n-en="Scale typography across inspector panels, inputs, and telemetry readouts">全局缩放属性面板、输入框、遥测表与控件字体大小</div>
+            </div>
+            <select id="set-ui-scale" class="settings-control">
+              <option value="compact" data-i18n-zh="90% 紧凑 (Compact)" data-i18n-en="90% Compact">90% 紧凑 (Compact)</option>
+              <option value="standard" data-i18n-zh="100% 标准 (Standard)" data-i18n-en="100% Standard">100% 标准 (Standard)</option>
+              <option value="comfortable" data-i18n-zh="115% 舒适大字 (Large)" data-i18n-en="115% Comfortable">115% 舒适大字 (Large)</option>
+            </select>
+          </div>
+        </section>
+
+        <!-- Group 2: Viewport Vectors & Telemetry -->
+        <section class="settings-group">
+          <div class="settings-group-title" data-i18n-zh="视口矢量与遥测精度" data-i18n-en="Viewport Vectors & Telemetry">视口矢量与遥测精度</div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="速度矢量箭头长度比例" data-i18n-en="Velocity Vector Arrow Scale">速度矢量箭头长度比例</div>
+              <div class="settings-row-desc" data-i18n-zh="控制视口中 v 速度矢量的视觉缩放 (m per m/s)" data-i18n-en="Visual length multiplier for velocity arrows (m per m/s)">控制视口中 v 速度矢量的视觉缩放 (m per m/s)</div>
+            </div>
+            <div class="settings-range-wrap">
+              <input id="set-vel-scale" type="range" min="0.10" max="0.45" step="0.01" value="0.22" />
+              <span id="val-vel-scale" class="settings-range-val">0.22</span>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="受力矢量箭头长度比例" data-i18n-en="Force Vector Arrow Scale">受力矢量箭头长度比例</div>
+              <div class="settings-row-desc" data-i18n-zh="控制外力 F、法向支持力 N 与摩擦力 f 的箭头长度" data-i18n-en="Visual length multiplier for F, Normal N, and Friction f arrows">控制外力 F、法向支持力 N 与摩擦力 f 的箭头长度</div>
+            </div>
+            <div class="settings-range-wrap">
+              <input id="set-force-scale" type="range" min="0.015" max="0.10" step="0.005" value="0.045" />
+              <span id="val-force-scale" class="settings-range-val">0.045</span>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="运动轨迹保留长度" data-i18n-en="Motion Trail Length">运动轨迹保留长度</div>
+              <div class="settings-row-desc" data-i18n-zh="天体轨道与混沌双摆建议选择长周期尾迹" data-i18n-en="Number of historical trajectory points rendered per body">天体轨道与混沌双摆建议选择长周期尾迹</div>
+            </div>
+            <select id="set-trail-len" class="settings-control">
+              <option value="120" data-i18n-zh="短尾迹 (120 点)" data-i18n-en="Short (120 pts)">短尾迹 (120 点)</option>
+              <option value="320" data-i18n-zh="标准尾迹 (320 点)" data-i18n-en="Standard (320 pts)">标准尾迹 (320 点)</option>
+              <option value="720" data-i18n-zh="长周期轨道 (720 点)" data-i18n-en="Long Orbit (720 pts)">长周期轨道 (720 点)</option>
+            </select>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="实时物理遥测小数位数" data-i18n-en="Telemetry Decimal Precision">实时物理遥测小数位数</div>
+              <div class="settings-row-desc" data-i18n-zh="控制坐标、时间、动能、速度与约束反力的显示小数位数" data-i18n-en="Decimal places displayed across coordinates, clock, and live SI telemetry">控制坐标、时间、动能、速度与约束反力的显示小数位数</div>
+            </div>
+            <select id="set-precision" class="settings-control">
+              <option value="2" data-i18n-zh="2 位小数 (0.00)" data-i18n-en="2 Decimals (0.00)">2 位小数 (0.00)</option>
+              <option value="3" data-i18n-zh="3 位小数 (0.000)" data-i18n-en="3 Decimals (0.000)">3 位小数 (0.000)</option>
+              <option value="4" data-i18n-zh="4 位高精度 (0.0000)" data-i18n-en="4 Decimals (0.0000)">4 位高精度 (0.0000)</option>
+            </select>
+          </div>
+        </section>
+
+        <!-- Group 3: Timeline History Buffer -->
+        <section class="settings-group">
+          <div class="settings-group-title" data-i18n-zh="时间轴回放缓存" data-i18n-en="Timeline History Buffer">时间轴回放缓存</div>
+
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" data-i18n-zh="时间轴历史回放帧缓存" data-i18n-en="Timeline Scrub History Buffer">时间轴历史回放帧缓存</div>
+              <div class="settings-row-desc" data-i18n-zh="可随时拖拽底部进度条无损回溯的最大仿真时长" data-i18n-en="Maximum recorded duration for instant timeline scrubbing">可随时拖拽底部进度条无损回溯的最大仿真时长</div>
+            </div>
+            <select id="set-history" class="settings-control">
+              <option value="600" data-i18n-zh="10 秒 (600 帧)" data-i18n-en="10 Seconds (600 frames)">10 秒 (600 帧)</option>
+              <option value="1800" data-i18n-zh="30 秒 (1800 帧)" data-i18n-en="30 Seconds (1800 frames)">30 秒 (1800 帧)</option>
+              <option value="3600" data-i18n-zh="60 秒 (3600 帧)" data-i18n-en="60 Seconds (3600 frames)">60 秒 (3600 帧)</option>
+            </select>
+          </div>
+        </section>
+      </div>
+
+      <div class="settings-footer">
+        <button id="btn-reset-settings" class="top-btn" data-i18n-zh="恢复默认设置" data-i18n-en="Reset to Defaults">恢复默认设置</button>
+        <button id="btn-done-settings" class="trans-btn primary" data-i18n-zh="完成" data-i18n-en="Done">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script defer src="js/core/vec2.js"></script>
+  <script defer src="js/core/body.js"></script>
+  <script defer src="js/core/fields.js"></script>
+  <script defer src="js/core/optics.js"></script>
+  <script defer src="js/core/collision.js"></script>
+  <script defer src="js/core/constraints.js"></script>
+  <script defer src="js/core/world.js"></script>
+  <script defer src="js/presets/templates.js"></script>
+  <script defer src="js/ui/i18n.js"></script>
+  <script defer src="js/ui/viewport.js"></script>
+  <script defer src="js/ui/chart.js"></script>
+  <script defer src="js/ui/studio-app.js"></script>
+</body>
+</html>
