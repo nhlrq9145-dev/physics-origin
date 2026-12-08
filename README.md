@@ -39,6 +39,12 @@
 
 ---
 
+## Physics Benchmark Results / 物理公式对标结果
+
+项目作者提供了经典物理公式对标数据，涉及力学、浮力、电磁学、天体运动和光学。结果包含每项仿真值、解析值及报告误差；完整记录、统计口径和复现限制见 [物理公式对标结果](docs/physics-benchmark-results.md)。这些数据尚未随原始测试设置和日志提供，暂不能独立复核全部通过结论。
+
+---
+
 ## Quick Start / 快速开始
 
 ### Prerequisites
