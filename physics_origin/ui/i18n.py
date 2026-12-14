@@ -29,13 +29,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 REL_OPTGROUP_LABELS: list[tuple[str, str]] = [
-    ("一 · 广义相对论与史瓦西黑洞时空 (6)", "I · General Relativity & Schwarzschild Spacetime (6)"),
+    ("一 · 自由沙盒与史瓦西黑洞时空 (7)", "I · Blank Sandbox & Schwarzschild Spacetime (7)"),
     ("二 · 克尔旋转黑洞、引力波与强场混沌 (5)", "II · Kerr Spinning BH, Gravitational Waves & Strong GR (5)"),
     ("三 · 狭义相对论、光行差与高能粒子物理 (8)", "III · Special Relativity, Aberration & High-Energy Physics (8)"),
     ("四 · 大尺度宇宙学、暴胀与终极命运 (3)", "IV · Large-Scale Cosmology, Inflation & Cosmic Fate (3)"),
 ]
 
 REL_TEMPLATE_TITLES: dict[str, tuple[str, str]] = {
+    "rel_empty": (
+        "空白相对论时空台 (自由搭建 · 自动识别物理体制)",
+        "Blank Relativity Sandbox (Free Build · Auto Regime)",
+    ),
     "schwarzschild_precession": (
         "水星/S2 近日点进动 · 史瓦西广义相对论玫瑰轨道",
         "Schwarzschild Perihelion Precession · GR Rosette vs Newton",
@@ -774,6 +778,17 @@ _RAW_SCENE_NAME_PHRASES: list[tuple[str, str]] = [
     ("下束：γ光子", "Lower: γ-Photon"),
     ("相对论胡克弹簧振子 (k=1.5, v_max=0.992c < c, T_rel > T_cl!)", "Relativistic Hookean Spring (k=1.5, v_max=0.992c < c)"),
     ("经典牛顿弹簧参照振子 (v_max=3.67c 违法超光速, T_cl=5.13)", "Newtonian Spring Reference (v_max=3.67c > c, T_cl=5.13)"),
+    ("克尔旋转黑洞_", "KerrBH_"),
+    ("双黑洞伴体_", "BinaryBH_"),
+    ("引力原子钟_", "AtomicClock_"),
+    ("光子星舰_", "Starship_"),
+    ("高能对撞粒子_", "ColliderParticle_"),
+    ("自由散射电子_", "TargetElectron_"),
+    ("宇宙线μ子_", "CosmicMuon_"),
+    ("相对论弹簧振子_", "RelSpringOsc_"),
+    ("潮汐星团质元_", "TidalCluster_"),
+    ("共动星系_", "ComovingGalaxy_"),
+    ("透镜光束_", "LensRay_"),
     ("相对论天体_", "RelBody_"),
     ("光子_", "Photon_"),
 ]

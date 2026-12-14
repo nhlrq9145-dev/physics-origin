@@ -582,7 +582,7 @@ def run_relativity_audit() -> int:
         f"a: 0.30->{w.scale_factor_a:.3f}, q: {q0:+.3f}->{q1:+.3f}, Hubble err={max_h_err:.2e}",
     )
 
-    # 21. cosmology_big_crunch: Closed k=+1 exact turnaround a_max = Ωm/(Ωm-1) = 1.7143, blueshift contraction & collapse!
+    # 21. cosmology_big_crunch: Closed k=+1 exact turnaround a_max = Ωm/(Ωm-1) = 1.7143, negative recession speeds during contraction
     w = RelativisticWorld()
     build_relativistic_template("cosmology_big_crunch", w)
     a_peak = 0.0
@@ -598,7 +598,7 @@ def run_relativity_audit() -> int:
         "cosmology_big_crunch",
         "Closed k=+1 a_max=Ωm/(Ωm-1) Crunch",
         abs(a_peak - a_max_exp) < 0.008 and min_h < -0.15 and min_z < -1.0 and w.scale_factor_a < 0.35,
-        f"a_peak={a_peak:.4f}(exact {a_max_exp:.4f}), a_end={w.scale_factor_a:.3f}, H_min={min_h:+.3f}, blueshift z_min={min_z:+.2f}",
+        f"a_peak={a_peak:.4f}(exact {a_max_exp:.4f}), a_end={w.scale_factor_a:.3f}, H_min={min_h:+.3f}, min(Hd/c)={min_z:+.2f}",
     )
 
     # 22. cosmic_inflation_desitter: Exact exponential a(t) = a0*e^(H0*t), H≡H0, q≡-1.000!
@@ -615,17 +615,59 @@ def run_relativity_audit() -> int:
         f"a({w.time:.1f}Gyr)={w.scale_factor_a:.5f} (exact {a_exp:.5f}), H={w.hubble_h:.4f}, q={w.decel_q:+.4f}",
     )
 
-    # 23. 100% English i18n check across all 22 relativistic models (including dynamically spawned Penrose Fragment A!)
-    all_22 = [k for _, ks in REL_TEMPLATE_CATEGORIES for k in ks]
-    assert len(all_22) == 22 and set(all_22) == set(REL_TEMPLATES.keys())
+    # 23. Blank Sandbox (rel_empty) + Free-Build Auto-Regime Verification (Compton, Kerr, Binary GW, FLRW, SR)
+    w_s = RelativisticWorld()
+    build_relativistic_template("rel_empty", w_s)
+    empty_ok = (len(w_s.bodies) == 0 and len(w_s.photons) == 0 and w_s.physics_mode == "auto")
+    # 23a. Auto-Compton from blank canvas (free electron + plain photon with compton_scatter_deg=0)
+    w_s.add_body({"role": "electron", "x": 0.0, "y": 0.0, "rest_mass": 1.0, "radius": 0.34})
+    w_s.add_photon({"x": -4.0, "y": 0.15, "kx": 1.0, "ky": 0.0, "energy": 1.0, "wavelength_nm": 450.0})
+    t0_c = w_s.compute_rel_telemetry()
+    step_visual(w_s, 1.5)
+    t1_c = w_s.compute_rel_telemetry()
+    compton_auto_ok = (
+        w_s.photons[0].compton_done
+        and abs(t1_c["total_e"] - t0_c["total_e"]) < 1e-10
+        and abs(t1_c["px"] - t0_c["px"]) < 1e-10
+        and abs(t1_c["py"] - t0_c["py"]) < 1e-10
+    )
+    # 23b. Auto-Kerr from blank canvas (Kerr BH + user-drawn Cartesian star velocity -> exact Kerr mass-shell!)
+    w_k = RelativisticWorld()
+    build_relativistic_template("rel_empty", w_k)
+    w_k.add_body({"role": "black_hole", "fixed": True, "x": 0.0, "y": 0.0, "r_s": 2.0, "spin_a": 0.95, "rest_mass": 1.0})
+    st_k = w_k.add_body({"role": "star", "fixed": False, "x": 5.0, "y": 0.0, "vx": -0.1, "vy": 0.42, "rest_mass": 1.0})
+    w_k.init_kerr_state_from_cartesian(st_k)
+    mode_k_ok = (w_k.effective_physics_mode() == "gr_kerr")
+    step_visual(w_k, 1.5)
+    ek, lk, rk = st_k.gr_energy / st_k.rest_mass, st_k.gr_ang_mom / st_k.rest_mass, st_k.kerr_r
+    rk_rhs = ek * ek - 1.0 + 2.0 / rk + (0.95 * 0.95 * (ek * ek - 1.0) - lk * lk) / (rk * rk) + 2.0 * ((lk - 0.95 * ek) ** 2) / (rk**3)
+    kerr_auto_err = abs(st_k.kerr_ur * st_k.kerr_ur - rk_rhs)
+    # 23c. Auto-Binary GW off-origin center-of-mass preservation
+    w_b = RelativisticWorld()
+    build_relativistic_template("rel_empty", w_b)
+    w_b.add_body({"role": "black_hole", "fixed": False, "x": -3.5, "y": 2.0, "vx": 0.0, "vy": -0.22, "rest_mass": 0.5, "r_s": 0.9})
+    w_b.add_body({"role": "black_hole", "fixed": False, "x": 3.5, "y": 2.0, "vx": 0.0, "vy": 0.22, "rest_mass": 0.5, "r_s": 0.9})
+    mode_b_ok = (w_b.effective_physics_mode() == "gr_binary_gw")
+    step_visual(w_b, 2.0)
+    cm_y = 0.5 * (w_b.bodies[0].y + w_b.bodies[1].y)
+    check(
+        "rel_empty_sandbox_authoring",
+        "Blank Canvas & Auto-Regime Build",
+        empty_ok and compton_auto_ok and mode_k_ok and kerr_auto_err < 1e-11 and mode_b_ok and abs(cm_y - 2.0) < 1e-9,
+        f"empty={empty_ok}, autoCompton={compton_auto_ok}, autoKerrShell={kerr_auto_err:.1e}, autoGW_CoMy={cm_y:.3f}(2.0)",
+    )
+
+    # 24. 100% English i18n check across all 23 relativistic templates (1 blank + 22 canonical, including Penrose Fragment A!)
+    all_rel = [k for _, ks in REL_TEMPLATE_CATEGORIES for k in ks]
+    assert len(all_rel) == 23 and set(all_rel) == set(REL_TEMPLATES.keys())
     i18n = SettingsAndI18n(settings_path=ROOT / "tests" / "_tmp_rel_i18n.json")
     i18n.settings["lang"] = "en-US"
     cjk_leftovers: list[str] = []
-    for k in all_22:
+    for k in all_rel:
         rw = RelativisticWorld()
         build_relativistic_template(k, rw)
         if k == "penrose_energy_extraction":
-            step_visual(rw, 2.5)  # trigger dynamic Fragment A spawn and verify its EN translation too!
+            step_visual(rw, 2.5)
         i18n.translate_world_entities(rw)
         for obj in list(rw.bodies) + list(rw.photons):
             if CJK_RE.search(obj.name):
@@ -634,13 +676,13 @@ def run_relativity_audit() -> int:
         (ROOT / "tests" / "_tmp_rel_i18n.json").unlink()
     check(
         "relativity_i18n_en",
-        "22/22 Models 0 Leftover CJK in EN",
+        "23/23 Templates 0 Leftover CJK EN",
         len(cjk_leftovers) == 0,
         f"leftovers={cjk_leftovers[:4]}",
     )
 
     print("\n============================================================")
-    print(f"RELATIVITY EXACT AUDIT: {passed}/23 PASSED, {failed} FAILED")
+    print(f"RELATIVITY EXACT AUDIT: {passed}/24 PASSED, {failed} FAILED")
     if failures:
         for fl in failures:
             print(" ", fl)

@@ -12,6 +12,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,22 +30,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify 48 classical + 22 relativistic (70 total) analytical formulas & i18n
-        run: |
-          python tests/audit_all_48_models.py
-          python tests/audit_relativity.py
-          python tests/verify_physics.py
+      - name: Audit 48 classical models
+        run: python tests/audit_all_48_models.py
+
+      - name: Audit 22 relativity models and sandbox
+        run: python tests/audit_relativity.py
+
+      - name: Test relativity solvers, editor and playback
+        run: python -m unittest discover -s tests
+
+      - name: Check classical formulas and translations
+        run: python tests/verify_physics.py
 
       - name: Build standalone Physics Origin.exe
         run: python build_win.py
 
-      - name: Smoke-test compiled Physics Origin.exe (Classical & Relativity)
+      - name: Smoke-test compiled Windows app and example project
         shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
-          $p1 = Start-Process -FilePath "dist\Physics Origin.exe" -ArgumentList @("--smoke-test","--realm","classical","--lang","en-US","--template","velocity_selector","--steps","30") -Wait -PassThru
-          if ($p1.ExitCode -ne 0) { exit $p1.ExitCode }
-          $p2 = Start-Process -FilePath "dist\Physics Origin.exe" -ArgumentList @("--smoke-test","--realm","relativity","--lang","en-US","--template","kerr_frame_dragging","--steps","30") -Wait -PassThru
-          if ($p2.ExitCode -ne 0) { exit $p2.ExitCode }
+          function Test-PhysicsScene([string]$name, [string[]]$options) {
+            $capture = "dist/$name.png"
+            $params = @("--smoke-test", "--capture", $capture, "--steps", "30") + $options
+            $proc = Start-Process -FilePath "dist\Physics Origin.exe" -ArgumentList $params -WindowStyle Hidden -PassThru
+            if (-not $proc.WaitForExit(90000)) { throw "Timed out loading $name" }
+            if ($proc.ExitCode -ne 0 -or !(Test-Path -LiteralPath $capture)) { throw "Failed to render $name" }
+          }
+          Test-PhysicsScene "classical" @("--realm","classical","--lang","en-US","--template","velocity_selector")
+          Test-PhysicsScene "relativity" @("--realm","relativity","--lang","zh-CN","--template","kerr_frame_dragging")
+          Test-PhysicsScene "example" @("examples/kerr-orbits.phso","--lang","zh-CN")
+          Copy-Item -LiteralPath "dist\Physics Origin.exe" -Destination "dist\Physics-Origin.exe"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -54,5 +72,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Physics Origin.exe
+          name: Physics Origin ${{ github.ref_name }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/Physics-Origin.exe
+            examples/kerr-orbits.phso
+          body: |
+            下载 **Physics-Origin.exe** 即可在 Windows 上运行。通过「打开」载入 **kerr-orbits.phso**，按空格观察克尔黑洞周围的顺行与逆行轨道。
+
+            [搭建与操作说明](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) · [验证方法和模型边界](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/physics-benchmark-results.md)
           generate_release_notes: true

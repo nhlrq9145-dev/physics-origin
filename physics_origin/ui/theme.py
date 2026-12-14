@@ -696,6 +696,16 @@ def make_tool_icon(tool_id: str, color_hex: str = "#9fb4d4", size: int = 22) -> 
         p.drawEllipse(QPointF(cx, cy), s * 0.18, s * 0.18)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPointF(cx, cy), s * 0.36, s * 0.16)
+    elif tool_id == "rel_kerr_bh":
+        p.setBrush(col)
+        p.drawEllipse(QPointF(cx, cy), s * 0.14, s * 0.14)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        pen_d = QPen(col, 1.3, Qt.PenStyle.DashLine)
+        p.setPen(pen_d)
+        p.drawEllipse(QPointF(cx, cy), s * 0.30, s * 0.30)
+        p.setPen(pen)
+        p.drawArc(QRectF(m * 0.6, m * 0.6, s - 1.2 * m, s - 1.2 * m), 25 * 16, 130 * 16)
+        p.drawArc(QRectF(m * 0.6, m * 0.6, s - 1.2 * m, s - 1.2 * m), 205 * 16, 130 * 16)
     elif tool_id == "rel_photon":
         p.drawLine(QPointF(m, cy), QPointF(s * 0.45, cy))
         path = QPainterPath()
@@ -705,6 +715,45 @@ def make_tool_icon(tool_id: str, color_hex: str = "#9fb4d4", size: int = 22) -> 
     elif tool_id == "rel_star":
         p.drawEllipse(QPointF(cx, cy), s * 0.16, s * 0.16)
         p.drawArc(QRectF(m, m, s - 2 * m, s - 2 * m), 20 * 16, 260 * 16)
+    elif tool_id == "rel_cluster":
+        for dx, dy in ((0.0, 0.0), (-0.22, -0.14), (0.22, -0.12), (-0.18, 0.20), (0.18, 0.18), (0.0, -0.26)):
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx + dx * s, cy + dy * s), s * 0.065, s * 0.065)
+    elif tool_id == "rel_ship":
+        path = QPainterPath()
+        path.moveTo(s - m, cy)
+        path.lineTo(m + 1.0, s * 0.26)
+        path.lineTo(s * 0.34, cy)
+        path.lineTo(m + 1.0, s * 0.74)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif tool_id == "rel_particle":
+        p.drawLine(QPointF(m, cy), QPointF(cx - 2.0, cy))
+        p.drawLine(QPointF(s - m, cy), QPointF(cx + 2.0, cy))
+        p.drawLine(QPointF(cx, cy), QPointF(s * 0.74, s * 0.24))
+        p.drawLine(QPointF(cx, cy), QPointF(s * 0.74, s * 0.76))
+        p.setBrush(col)
+        p.drawEllipse(QPointF(cx, cy), s * 0.11, s * 0.11)
+    elif tool_id == "rel_electron":
+        p.drawEllipse(QPointF(cx, cy), s * 0.30, s * 0.30)
+        p.drawLine(QPointF(cx - s * 0.14, cy), QPointF(cx + s * 0.14, cy))
+    elif tool_id == "rel_muon":
+        p.drawLine(QPointF(cx, m), QPointF(cx, s * 0.58))
+        p.drawLine(QPointF(cx - s * 0.18, s * 0.56), QPointF(cx + s * 0.18, s * 0.84))
+        p.drawLine(QPointF(cx + s * 0.18, s * 0.56), QPointF(cx - s * 0.18, s * 0.84))
+    elif tool_id == "rel_spring":
+        path = QPainterPath()
+        path.moveTo(m, cy)
+        for px_f, py_f in ((0.28, 0.26), (0.40, 0.74), (0.52, 0.26), (0.64, 0.74), (0.76, 0.26), (0.84, 0.50)):
+            path.lineTo(s * px_f, s * py_f)
+        p.drawPath(path)
+    elif tool_id == "rel_galaxy":
+        p.setBrush(col)
+        p.drawEllipse(QPointF(cx, cy), s * 0.10, s * 0.10)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(QRectF(m, m, s - 2 * m, s - 2 * m), 10 * 16, 140 * 16)
+        p.drawArc(QRectF(m, m, s - 2 * m, s - 2 * m), 190 * 16, 140 * 16)
+        p.drawArc(QRectF(m + 2.5, m + 2.5, s - 2 * m - 5.0, s - 2 * m - 5.0), 60 * 16, 120 * 16)
     elif tool_id == "rel_clock":
         p.drawEllipse(QPointF(cx, cy), s * 0.33, s * 0.33)
         p.drawLine(QPointF(cx, cy), QPointF(cx, cy - s * 0.20))

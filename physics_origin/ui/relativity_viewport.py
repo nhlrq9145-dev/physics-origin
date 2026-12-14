@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core.optics import wavelength_to_hex
-from ..relativity.world import RelativisticBody, RelativisticWorld
+from ..relativity.world import RelativisticBody, RelativisticPhoton, RelativisticWorld
 from .i18n import SettingsAndI18n
 from .oscilloscope import _ScopeCanvas
 from .theme import CANVAS_PALETTES
@@ -36,6 +36,9 @@ class RelativityOscilloscope(QFrame):
         self.mode: str = "dilation"  # 'dilation' | 'energy' | 'gw'
         self.max_samples: int = 240
 
+        self._physics = ""
+        self._last: dict[str, float] = {}
+        self._ray_mode = False
         self.buf_beta: list[float] = []
         self.buf_gamma: list[float] = []
         self.buf_tau: list[float] = []
@@ -92,6 +95,8 @@ class RelativityOscilloscope(QFrame):
         ):
             buf.clear()
         self.canvas.set_data([], self.i18n.active_theme)
+        self._last = {}
+        self.lbl_readout.clear()
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode
@@ -99,64 +104,90 @@ class RelativityOscilloscope(QFrame):
         self.btn_eng.setChecked(mode == "energy")
         self.btn_gw.setChecked(mode == "gw")
         self._refresh_legend()
+        self._readout()
         self._redraw()
 
     def retranslate(self) -> None:
         L = self.i18n.L
-        self.btn_dil.setText(L("时空/γ", "Time && γ"))
-        self.btn_eng.setText(L("四维能量", "4-Energy"))
-        self.btn_gw.setText(L("引力波/宇宙", "GW / a(t)"))
+        self.btn_dil.setText(L("光子", "Photon") if self._ray_mode else L("速度/时间", "Speed"))
+        self.btn_eng.setText(L("能量", "Energy"))
+        self.btn_gw.setText(L("宇宙学", "Cosmos") if self._physics == "cosmology_flrw" else L("引力波/红移", "GW / z"))
         self._refresh_legend()
 
     def _refresh_legend(self) -> None:
         L = self.i18n.L
-        if self.mode == "dilation":
-            self.lbl_legend.setText(
-                f"<span style='color:#f5a623'>● β=v/c</span> &nbsp;"
-                f"<span style='color:#c084fc'>● γ</span> &nbsp;"
-                f"<span style='color:#38d9f5'>┄ {L('固有时 τ', 'Proper τ')}</span>"
-            )
+        if self.mode == "dilation" and self._ray_mode:
+            legend = [("#f5a623", "λ / λ₀"), ("#c084fc", "Eγ / mc²")]
+        elif self.mode == "dilation":
+            rate = "dt/dτ" if self._physics.startswith("gr_") else "γ"
+            legend = [("#f5a623", "β = |v|/c"), ("#c084fc", rate)]
         elif self.mode == "energy":
-            self.lbl_legend.setText(
-                f"<span style='color:#f5a623'>● {L('总能 E', 'Total E')}</span> &nbsp;"
-                f"<span style='color:#38d9f5'>● {L('相对论动能', 'Rel Ek')}</span>"
-            )
+            legend = [("#f5a623", L("总能量 E", "Total E")), ("#38d9f5", "E − Σm₀c²")]
+        elif self._physics == "cosmology_flrw":
+            legend = [("#34d399", L("尺度因子 a(t)", "Scale a(t)")), ("#fb7185", "Hd/c")]
         else:
-            self.lbl_legend.setText(
-                f"<span style='color:#c084fc'>● {L('引力波 h+', 'GW h+')}</span> &nbsp;"
-                f"<span style='color:#34d399'>● {L('尺度因子 a(t)', 'Scale a(t)')}</span> &nbsp;"
-                f"<span style='color:#fb7185'>┄ z</span>"
-            )
+            legend = [("#c084fc", L("引力波 h+", "GW h+")), ("#fb7185", "z")]
+        self.lbl_legend.setText(" &nbsp; ".join(f"<span style='color:{col}'>● {text}</span>" for col, text in legend))
 
-    def push_sample(self, world: RelativisticWorld, selected_body: RelativisticBody | None) -> None:
+    def push_sample(self, world: RelativisticWorld, selected_body: RelativisticBody | None,
+                    photon: RelativisticPhoton | None = None) -> None:
         tel = world.compute_rel_telemetry(selected_body)
+        physics = world.effective_physics_mode()
+        if physics != self._physics:
+            self._physics = physics
+            cosmology = physics == "cosmology_flrw"
+            self.btn_dil.setEnabled(not cosmology)
+            self.btn_eng.setEnabled(not cosmology)
+            self.retranslate()
+            self.set_mode("gw" if cosmology or physics == "gr_binary_gw" else "dilation")
+        if photon is None and world.photons and not any(b.role != "black_hole" and b.alive for b in world.bodies):
+            photon = world.photons[0]
+        if self._ray_mode != (photon is not None):
+            self._ray_mode = photon is not None
+            self.retranslate()
+        if photon is not None:
+            tel["wavelength"] = photon.obs_wavelength_nm
+            tel["lambda_ratio"] = photon.obs_wavelength_nm / max(1e-12, photon.wavelength_nm)
+            tel["photon_energy"] = photon.energy
+            tel["target_z"] = tel["lambda_ratio"] - 1
+        self._last = tel
 
         def push(buf: list[float], val: float) -> None:
             buf.append(val)
             if len(buf) > self.max_samples:
                 del buf[: len(buf) - self.max_samples]
 
-        push(self.buf_beta, tel["target_beta"])
-        push(self.buf_gamma, min(15.0, tel["target_gamma"]))
+        push(self.buf_beta, tel["lambda_ratio"] if self._ray_mode else tel["target_beta"])
+        push(self.buf_gamma, tel["photon_energy"] if self._ray_mode else tel["target_gamma"])
         push(self.buf_tau, tel["target_tau"])
         push(self.buf_t, world.time)
         push(self.buf_etot, tel["total_e"])
         push(self.buf_ek, tel["kinetic_e"])
         push(self.buf_gw, tel["gw_strain"])
         push(self.buf_a, tel["scale_a"])
-        push(self.buf_z, min(10.0, tel["target_z"]))
+        push(self.buf_z, tel["target_z"])
 
+        self._readout()
+        self._redraw()
+
+    def _readout(self) -> None:
+        if not self._last:
+            return
+        tel = self._last
         fmt = self.i18n.fmt
-        if self.mode == "dilation":
-            self.lbl_readout.setText(f"β={fmt(tel['target_beta'])}c · γ={fmt(tel['target_gamma'])}")
+        if self.mode == "dilation" and self._ray_mode:
+            self.lbl_readout.setText(f"λ={tel['wavelength']:.1f} nm")
+        elif self.mode == "dilation":
+            rate = "dt/dτ" if self._physics.startswith("gr_") else "γ"
+            self.lbl_readout.setText(f"β={tel['target_beta']:.3f} · {rate}={tel['target_gamma']:.3g}")
         elif self.mode == "energy":
             self.lbl_readout.setText(f"E={fmt(tel['total_e'])} mc²")
         else:
-            if world.physics_mode == "cosmology_flrw":
-                self.lbl_readout.setText(f"a={fmt(tel['scale_a'])} · q={tel['decel_q']:+.2f}")
+            if self._physics == "cosmology_flrw":
+                q = f"{tel['decel_q']:+.2g}" if tel["hubble_h"] else "—"
+                self.lbl_readout.setText(f"a={tel['scale_a']:.3g} · q={q}")
             else:
                 self.lbl_readout.setText(f"h+={tel['gw_strain']:+.3f} · f={tel['gw_freq']:.3f}")
-        self._redraw()
 
     def _redraw(self) -> None:
         theme = self.i18n.active_theme
@@ -181,8 +212,7 @@ class RelativityOscilloscope(QFrame):
         else:
             self.canvas.set_data(
                 [
-                    (self.buf_gw, "#c084fc", False),
-                    (self.buf_a, "#34d399", False),
+                    (self.buf_a, "#34d399", False) if self._physics == "cosmology_flrw" else (self.buf_gw, "#c084fc", False),
                     (self.buf_z, "#fb7185", True),
                 ],
                 theme,
@@ -201,12 +231,14 @@ class RelativityViewport(QWidget):
         world: RelativisticWorld,
         i18n: SettingsAndI18n,
         is_running_fn: Callable[[], bool],
+        push_undo_fn: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.world = world
         self.i18n = i18n
         self.is_running_fn = is_running_fn
+        self.push_undo_fn = push_undo_fn
 
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -216,16 +248,25 @@ class RelativityViewport(QWidget):
         self.cam_y: float = 0.0
         self.zoom: float = 28.0  # px per relativistic length unit (r_s / ly / km / Gpc)
 
-        self.tool: str = "select"  # 'select' | 'rel_star' | 'rel_photon' | 'rel_bh' | 'rel_clock'
+        self.tool: str = "select"
+        self.selected_kind: str | None = None  # 'body' | 'photon' | None
         self.selected_id: int | None = None
 
         self._drag_mode: str | None = None
+        self._drag_changed = False
+        self._press_px = (0.0, 0.0)
+        self.auto_frame = True
+        self._fit_zoom = self.zoom
+        self._origin_shift = 0.0
         self._pan_sx = 0.0
         self._pan_sy = 0.0
         self._pan_cx = 0.0
         self._pan_cy = 0.0
         self._drag_start_w: tuple[float, float] = (0.0, 0.0)
         self._drag_curr_w: tuple[float, float] = (0.0, 0.0)
+        self._drag_obj_orig: tuple[float, float] = (0.0, 0.0)
+        self._drag_spring_orig: tuple[float, float] = (0.0, 0.0)
+        self._drag_shift: bool = False
 
         # Deterministic starfield points in normalized [0,1]x[0,1]
         self._stars: list[tuple[float, float, float, int]] = []
@@ -247,6 +288,8 @@ class RelativityViewport(QWidget):
         tl.setContentsMargins(10, 4, 10, 4)
         self.lbl_prompt = QLabel()
         self.lbl_prompt.setObjectName("mutedLabel")
+        self.hud_top.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.lbl_prompt.setWordWrap(True)
         tl.addWidget(self.lbl_prompt)
 
         # Bottom-Left HUD
@@ -267,157 +310,285 @@ class RelativityViewport(QWidget):
         bl.addWidget(self.lbl_zoom)
         bl.addWidget(self.btn_reset_view)
 
+        self.warning = QLabel(self)
+        self.warning.setObjectName("hudPill")
+        self.warning.setStyleSheet("color:#fc9853; padding:4px 8px; background:#241b2a; border-radius:5px;")
+        self.warning.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.warning.setWordWrap(True)
+        self.warning.hide()
         self.scope = RelativityOscilloscope(self.i18n, self)
         self.retranslate()
 
     def _tool_prompt(self) -> str:
         L = self.i18n.L
+        if self.is_running_fn():
+            return L("运行中 · 点选查看实时数据 · 空格暂停 · Home 适应场景", "Live · Click to inspect · Space to pause · Home to fit")
+        if self.tool == "select" and self.world.time:
+            return L("已暂停 · 拖动或修改参数会将当前画面设为新初态", "Paused · Editing starts a new experiment at this frame")
         prompts = {
-            "select": L(
-                "相对论观测/选择 (V)：点击选中黑洞、恒星、飞船或原子钟检视四维物理量；右键拖拽平移、滚轮缩放",
-                "Relativity Select (V): Click any black hole, star, starship or clock; right-drag pan, wheel zoom",
-            ),
-            "rel_star": L(
-                "发射测试星体 (M)：按住拖拽以相对论速度 v < c 发射大尺度轨道测试体",
-                "Launch Orbiting Probe (M): Drag to launch relativistic test body (v < c)",
-            ),
-            "rel_photon": L(
-                "发射类光光子 (O)：按住拖拽方向发射严格遵循史瓦西零测地线的光线",
-                "Fire Null Photon (O): Drag direction to shoot exact Schwarzschild null-geodesic photon",
-            ),
-            "rel_bh": L(
-                "放置黑洞 (B)：点击放置史瓦西黑洞奇点（自动弯曲周围时空度规网格）",
-                "Place Black Hole (B): Click to place Schwarzschild horizon curving spacetime",
-            ),
-            "rel_clock": L(
-                "放置原子钟 (K)：点击放置静止引力时间膨胀观测原子钟 dτ/dt = √(1-r_s/r)",
-                "Place Atomic Clock (K): Click to place gravitational time-dilation clock",
-            ),
+            "select": L("点选查看 · 拖动移位 · 拖箭头调速 · 右键平移 · 滚轮缩放", "Select · Drag to move or aim · Right-drag to pan · Wheel to zoom"),
+            "rel_bh": L("单击放置静止黑洞 · 拖动或 Shift 放置双星成员", "Click for a fixed black hole · Drag or Shift for a binary member"),
+            "rel_kerr_bh": L("单击放置旋转黑洞 · 右侧可调自旋和半径", "Click for a Kerr black hole · Edit spin and radius on the right"),
+            "rel_star": L("拖动设初速 · Shift 单击取圆轨道 · 拖动选顺逆方向", "Drag for velocity · Shift for a circular orbit · Drag for direction"),
+            "rel_cluster": L("拖动发射 13 个星团质元 · 观察潮汐拉伸", "Drag to launch a 13-particle tidal cluster"),
+            "rel_photon": L("拖动瞄准 · Shift 同时发射 5 束平行光", "Drag to aim · Shift for five parallel rays"),
+            "rel_ship": L("拖动设巡航初速 · 狭义相对论下单击为匀加速", "Drag for cruise velocity · Click in SR for constant acceleration"),
+            "rel_particle": L("拖动发射粒子 · 右侧可调碰撞模式和电荷", "Drag to launch · Set collision type and charge on the right"),
+            "rel_electron": L("单击放置靶电子 · 在狭义相对论下用光子轰击", "Click to place a target electron · Shoot a photon in SR"),
+            "rel_muon": L("单击向下发射 μ 子 · 拖动设定初速度", "Click to emit a downward muon · Drag for velocity"),
+            "rel_spring": L("从锚点拖至振子释放位置", "Drag from the anchor to the release position"),
+            "rel_clock": L("单击放置对照钟 · 静止钟须在静止极限外", "Click to place a clock outside the static limit"),
+            "rel_galaxy": L("单击添加共动星系 · Shift 生成 12 个星系的圆环", "Click to add a galaxy · Shift for a ring of 12"),
         }
         return prompts.get(self.tool, prompts["select"])
 
-    def retranslate(self) -> None:
+    def refresh_warning(self, custom: str = "") -> None:
         self.lbl_prompt.setText(self._tool_prompt())
-        self.btn_reset_view.setText(self.i18n.L("归中视界", "Reset View"))
-        self.scope.retranslate()
+        L = self.i18n.L
+        messages = {
+            "kerr_newton": L("克尔场景不支持牛顿对照，请取消勾选或改用史瓦西模式。", "Disable Newtonian reference or use Schwarzschild mode."),
+            "cosmo_limit": L("已到达宇宙学数值计算边界，仿真暂停。", "Cosmology integration limit reached. Simulation paused."),
+            "single_bh": L("单黑洞场景需要一个固定黑洞。双星请放置两个动态黑洞并选自动模式。", "Use one fixed black hole, or two dynamic black holes in Auto mode."),
+            "setup_binary": L("选中黑洞，点击右侧「设置双黑洞绕转初速」。若按钮不可用，请拉开间距。", "Select a black hole and click Set binary orbit. Move the pair apart if disabled."),
+            "binary_only": L("双黑洞模式只计算两个动态黑洞。请移除其他对象或切换模式。", "Binary GW requires just two dynamic black holes."),
+            "galaxies_only": L("宇宙学模式只计算共动星系。请分开搭建其他实验。", "FLRW evolves galaxies only. Keep other experiments separate."),
+            "wrong_galaxy": L("星系需要宇宙学模式。请在右侧选择自动或 FLRW。", "Choose Auto or FLRW for galaxies."),
+            "sr_only": L("当前黑洞模型不计算碰撞、衰变、弹簧或推进。请使用自由星体或新建狭义相对论场景。", "Use free probes near a black hole. Use SR for collisions, decay, springs or thrust."),
+            "no_bh": L("狭义相对论不计算黑洞引力。请在右侧切换为自动模式。", "Select Auto to enable gravity around a black hole."),
+            "static_limit": L("固定天体位于静止极限内。请将它移到 r > r_s。", "Move the stationary body outside the static limit (r > r_s)."),
+        }
+        self.warning.setText(custom or messages.get(self.world.scene_issue(), ""))
+        self.warning.setVisible(bool(self.warning.text()))
         self._layout_overlays()
+
+    def retranslate(self) -> None:
+        self.btn_reset_view.setText(self.i18n.L("适应场景", "Fit scene"))
+        self.btn_reset_view.setToolTip(self.i18n.L("Home 恢复自动取景，手动缩放或平移可固定镜头", "Home restores auto framing. Zoom or pan for a fixed camera."))
+        self.scope.retranslate()
+        self.refresh_warning()
         self.update()
 
     def set_tool(self, tid: str) -> None:
+        if self._drag_changed:
+            self._commit_drag()
         self.tool = tid
         self._drag_mode = None
-        self.lbl_prompt.setText(self._tool_prompt())
-        self._layout_overlays()
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.refresh_warning()
         self.update()
 
-    def set_selection(self, bid: int | None) -> None:
-        self.selected_id = bid
+    def set_selection(self, bid: int | None, kind: str | None = None) -> None:
+        if bid is None:
+            self.selected_kind = None
+            self.selected_id = None
+        else:
+            self.selected_kind = kind or "body"
+            self.selected_id = bid
         self.selection_changed.emit()
         self.update()
 
     def get_selected_body(self) -> RelativisticBody | None:
+        if self.selected_kind != "body":
+            return None
         return self.world.get_body_by_id(self.selected_id)
+
+    def get_selected_photon(self) -> RelativisticPhoton | None:
+        if self.selected_kind != "photon":
+            return None
+        return self.world.get_photon_by_id(self.selected_id)
 
     def reset_view(self) -> None:
         self.fit_scene()
         self.update()
 
     def fit_scene(self) -> None:
-        min_x, max_x = math.inf, -math.inf
-        min_y, max_y = math.inf, -math.inf
-        for b in self.world.bodies:
-            if not b.alive:
-                continue
-            r = max(b.radius, b.r_s * 3.0 if b.r_s > 0 else 1.5)
-            min_x = min(min_x, b.x - r)
-            max_x = max(max_x, b.x + r)
-            min_y = min(min_y, b.y - r)
-            max_y = max(max_y, b.y + r)
-        for ph in self.world.photons:
-            min_x = min(min_x, ph.x - 1.5)
-            max_x = max(max_x, ph.x + 1.5)
-            min_y = min(min_y, ph.y - 1.5)
-            max_y = max(max_y, ph.y + 1.5)
-
-        if not math.isfinite(min_x):
-            self.cam_x, self.cam_y, self.zoom = 0.0, 0.0, 28.0
+        self.auto_frame = True
+        bodies = [b for b in self.world.bodies if b.alive]
+        points = [(b.x, b.y, max(b.radius, b.r_s * 2.0)) for b in bodies]
+        points.extend((ph.x, ph.y, 0.4) for ph in self.world.photons)
+        for b in bodies:
+            if b.spring_k:
+                # Include the anchor and opposite turning point.
+                points.append((2*b.spring_ax - b.x, 2*b.spring_ay - b.y, b.radius))
+            if b.decay_tau0 and self.world.length_unit == "km":
+                points.extend([(b.x, 0, 0.6), (b.x, 10, 0.6)])
+            if b.turnaround_dist:
+                points.append((*b.turnaround_origin, 0.5))
+        self._origin_shift = 0.0
+        if not points:
+            self.cam_x, self.cam_y, self.zoom = 0.0, 0.0, 32.0
         else:
-            has_muon = any(b.decay_tau0 > 0.0 for b in self.world.bodies)
-            has_spring = any(b.spring_k > 0.0 for b in self.world.bodies)
-            if self.world.physics_mode == "gr_kerr":
-                span_x, span_y = 15.5, 13.5
-                self.cam_x, self.cam_y = 0.0, 0.0
-            elif self.world.physics_mode == "gr_schwarzschild" and self.world.photons:
-                span_x = max(35.0, (max_x - min_x) * 1.15)
-                span_y = max(19.0, (max_y - min_y) * 1.3)
-                self.cam_x = 0.0 if abs(self.world.bodies[0].x) < 1.0 else 0.5 * (min_x + max_x)
-                self.cam_y = 0.0
-            elif self.world.physics_mode == "cosmology_flrw":
-                span_x, span_y = 28.0, 22.0
-                self.cam_x, self.cam_y = 0.0, 0.0
-            elif has_muon:
-                span_x, span_y = 16.0, 13.2
-                self.cam_x, self.cam_y = 0.0, 4.9
-            elif has_spring:
-                span_x, span_y = 10.5, 8.2
-                self.cam_x, self.cam_y = 0.0, 0.0
-            else:
-                span_x = max(14.0, (max_x - min_x) * 1.45)
-                span_y = max(10.0, (max_y - min_y) * 1.45)
-                self.cam_x = 0.5 * (min_x + max_x)
-                self.cam_y = 0.5 * (min_y + max_y)
-            vw = max(320.0, float(self.width()) - 60.0)
-            vh = max(240.0, float(self.height()) - 90.0)
-            self.zoom = max(8.0, min(90.0, min(vw / span_x, vh / span_y)))
-        self.lbl_zoom.setText(f"{round(self.zoom)} px/{self.world.length_unit}")
+            min_x = min(x - r for x, y, r in points)
+            max_x = max(x + r for x, y, r in points)
+            min_y = min(y - r for x, y, r in points)
+            max_y = max(y + r for x, y, r in points)
+            self.cam_x = (min_x + max_x) / 2.0
+            self.cam_y = (min_y + max_y) / 2.0
+            mode = self.world.effective_physics_mode()
+            bh = self.world.get_primary_black_hole()
+            if bh and mode in ("gr_schwarzschild", "gr_kerr"):
+                self.cam_x, self.cam_y = bh.x, bh.y
+            elif mode == "cosmology_flrw":
+                self.cam_x = self.cam_y = 0.0
+            dx = max(self.cam_x - min_x, max_x - self.cam_x, 5.5)
+            dy = max(self.cam_y - min_y, max_y - self.cam_y, 4.0)
+            if mode == "cosmology_flrw":
+                # Leave space to see expansion at constant scale before zooming out.
+                dx, dy = max(12.0, dx), max(12.0, dy)
+                if self.world.omega_lambda == 0.0 and self.world.omega_m > 1.0:
+                    peak = self.world.omega_m / (self.world.omega_m - 1.0)
+                    ratio = min(3.0, peak / self.world.scale_factor_a)
+                    dx = dy = max(dx, dy, ratio * max(max_x, max_y, -min_x, -min_y))
+            if bh and not self.world.photons:
+                # A body placed at periapsis needs room to orbit on both axes.
+                dy = dx = max(dx, dy)
+                for b in bodies:
+                    if b.newtonian_only:
+                        r = math.hypot(b.x - bh.x, b.y - bh.y)
+                        inv_a = 2 / r - 2 * b.speed()**2 / bh.r_s if r else 0
+                        if inv_a > 0:
+                            dy = dx = max(dx, min(2.5 * r, 2 / inv_a - r))
+            # Fit inside the area above the scope on narrow windows. Keep
+            # the transform symmetric for picking and for cursor-centred zoom.
+            if self.i18n.settings.get("showOscilloscope", True):
+                self._origin_shift = min(self.height() / 8.0, 78.0 if self.width() < 760 else 57.0)
+            usable_h = max(150.0, self.height() - 148 - 2 * self._origin_shift)
+            self.zoom = min(90.0, (self.width() - 80) / (2.3*dx), usable_h / (2.3*dy))
+        self._fit_zoom = self.zoom
+        self.keep_in_view()
+        self.refresh_units()
+
+    def refresh_units(self) -> None:
+        self.lbl_zoom.setText(f"{self.zoom:.3g} px/{self.world.length_unit}")
         self.lbl_cursor.setText(f"X: 0.00 {self.world.length_unit}   Y: 0.00 {self.world.length_unit}")
+
+    def keep_in_view(self) -> None:
+        """Only widen the field when objects approach the edge. Manual navigation wins."""
+        if not self.auto_frame or self._drag_mode:
+            return
+        limit = math.inf
+        for obj in (*self.world.bodies, *self.world.photons):
+            if obj.captured or (isinstance(obj, RelativisticBody) and not obj.alive):
+                continue
+            dx = max(1e-9, abs(obj.x - self.cam_x))
+            dy = max(1e-9, abs(obj.y - self.cam_y))
+            limit = min(limit, (self.width() / 2 - 54) / dx, (self.height() / 2 - 95 - self._origin_shift) / dy)
+        # A soft transition keeps an expanding universe visibly expanding,
+        # instead of locking all galaxies to the same pixels at the edge.
+        if self.world.effective_physics_mode() == "cosmology_flrw":
+            self.zoom = self._fit_zoom / (1.0 + (self._fit_zoom / limit)**4)**0.25
+        elif limit < self.zoom:
+            self.zoom = limit
+        self.lbl_zoom.setText(f"{self.zoom:.3g} px/{self.world.length_unit}")
 
     def world_to_screen(self, wx: float, wy: float) -> tuple[float, float]:
         return (
             self.width() * 0.5 + (wx - self.cam_x) * self.zoom,
-            self.height() * 0.5 - (wy - self.cam_y) * self.zoom,
+            self.height() * 0.5 - self._origin_shift - (wy - self.cam_y) * self.zoom,
         )
 
     def screen_to_world(self, sx: float, sy: float) -> tuple[float, float]:
         return (
             self.cam_x + (sx - self.width() * 0.5) / self.zoom,
-            self.cam_y - (sy - self.height() * 0.5) / self.zoom,
+            self.cam_y - (sy - self.height() * 0.5 + self._origin_shift) / self.zoom,
         )
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
+        if self.auto_frame and self.world.time == 0.0:
+            self.fit_scene()
         self._layout_overlays()
 
     def _layout_overlays(self) -> None:
         w, h = self.width(), self.height()
-        self.hud_top.adjustSize()
-        top_w = min(max(240, self.hud_top.sizeHint().width()), max(240, w - 24))
-        self.hud_top.setGeometry(12, 10, top_w, self.hud_top.sizeHint().height())
+        top_w = min(w - 24, self.lbl_prompt.fontMetrics().horizontalAdvance(self.lbl_prompt.text()) + 26)
+        top_h = max(25, self.lbl_prompt.heightForWidth(max(1, top_w - 22)) + 12)
+        self.hud_top.setGeometry(12, 10, top_w, top_h)
+        self.warning.setGeometry(12, 16 + top_h, w - 24, self.warning.heightForWidth(w - 24) + 4)
         self.hud_bottom.adjustSize()
         bw, bh = self.hud_bottom.sizeHint().width(), self.hud_bottom.sizeHint().height()
         self.hud_bottom.setGeometry(12, max(44, h - bh - 12), bw, bh)
         show_scope = bool(self.i18n.settings.get("showOscilloscope", True))
         self.scope.setVisible(show_scope)
         if show_scope:
-            self.scope.move(max(12, w - self.scope.width() - 12), max(44, h - self.scope.height() - 12))
+            offset = bh + 8 if w < bw + self.scope.width() + 36 else 0
+            self.scope.move(w - self.scope.width() - 12, max(44, h - self.scope.height() - 12 - offset))
 
     # ==================== MOUSE INTERACTION ====================
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         d = event.angleDelta().y()
-        if d == 0:
+        if d == 0 or self._drag_mode:
             return
         pos = event.position()
         w0 = self.screen_to_world(pos.x(), pos.y())
-        self.zoom = max(4.0, min(260.0, self.zoom * (1.13 if d > 0 else 1.0 / 1.13)))
+        self.auto_frame = False
+        self.zoom = max(1e-12, min(260.0, self.zoom * (1.13 if d > 0 else 1.0 / 1.13)))
         w1 = self.screen_to_world(pos.x(), pos.y())
         self.cam_x += w0[0] - w1[0]
         self.cam_y += w0[1] - w1[1]
-        self.lbl_zoom.setText(f"{round(self.zoom)} px/{self.world.length_unit}")
-        self.lbl_cursor.setText(f"X: 0.00 {self.world.length_unit}   Y: 0.00 {self.world.length_unit}")
+        self.refresh_units()
         self.update()
 
+    def _push_undo(self) -> None:
+        if self.push_undo_fn is not None:
+            self.push_undo_fn()
+
+    def _vel_handle_screen_pos(self, b: RelativisticBody) -> tuple[float, float] | None:
+        if b.fixed or b.role == "galaxy" or not b.alive or b.captured or b.decayed:
+            return None
+        x0, y0 = self.world_to_screen(b.x, b.y)
+        spd = b.speed()
+        ux, uy = (b.vx / spd, b.vy / spd) if spd else (1.0, 0.0)
+        length = self._handle_offset(b) + 100.0 * spd / self.world.c
+        return x0 + ux * length, y0 - uy * length
+
+    def _handle_offset(self, b: RelativisticBody) -> float:
+        return max(24.0, b.radius * self.zoom + 12.0)
+
+    def _launch_velocity(self) -> tuple[float, float] | None:
+        """One mapping for both the on-canvas preview and the released object."""
+        x, y = self._drag_start_w
+        dx, dy = self._drag_curr_w[0] - x, self._drag_curr_w[1] - y
+        distance = math.hypot(dx, dy)
+        pixels = distance * self.zoom
+        if self.tool == "rel_star" and self._drag_shift:
+            bh = self.world.get_primary_black_hole()
+            clockwise = bool(bh and pixels >= 4 and (x - bh.x) * dy < (y - bh.y) * dx)
+            return self.world.circular_orbit_velocity(x, y, clockwise)
+        if pixels < 4:
+            return (0.0, -0.995 * self.world.c) if self.tool == "rel_muon" else (0.0, 0.0)
+        beta = min(0.55 if self.tool == "rel_bh" else 0.999, pixels / 160.0)
+        factor = beta * self.world.c / distance
+        if self.tool in ("rel_star", "rel_cluster", "rel_ship"):
+            return self.world.constrain_gr_velocity(x, y, dx * factor, dy * factor)
+        return dx * factor, dy * factor
+
+    def _commit_drag(self) -> None:
+        self._drag_changed = False
+        obj = self.get_selected_body()
+        if obj and obj.role == "black_hole":
+            self.world.sync_gr_state_from_cartesian(obj)
+        self.world.capture_authored_state()
+        self.selection_changed.emit()
+        self.scene_modified.emit()
+
+    def _photon_handle_screen_pos(self, ph: RelativisticPhoton) -> tuple[float, float]:
+        x0, y0 = self.world_to_screen(ph.x, ph.y)
+        length = 44.0 / max(1e-12, math.hypot(ph.kx, ph.ky))
+        return (x0 + ph.kx * length, y0 - ph.ky * length)
+
+    def _finish_body_spawn(self, b: RelativisticBody) -> None:
+        if b.role == "galaxy":
+            self.world.sync_cosmology()
+        self.i18n.translate_world_entities(self.world)
+        self.world.capture_authored_state()
+        self.set_selection(b.id, "body")
+        self.scene_modified.emit()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self._drag_mode:
+            return
         self.setFocus()
         sx, sy = event.position().x(), event.position().y()
         if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
@@ -430,41 +601,93 @@ class RelativityViewport(QWidget):
             return
 
         wx, wy = self.screen_to_world(sx, sy)
+        is_shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        self._drag_shift = is_shift
+        self._press_px = (sx, sy)
+        self._drag_changed = False
+        if self.tool != "select" and self.is_running_fn():
+            return
+
         if self.tool == "select":
-            tol = 18.0 / max(4.0, self.zoom)
-            best_b = None
+            # 1. Check velocity/direction handle on currently selected body or photon first!
+            sel_b = self.get_selected_body()
+            if sel_b is not None and not self.is_running_fn():
+                vh = self._vel_handle_screen_pos(sel_b)
+                if vh is not None and math.hypot(sx - vh[0], sy - vh[1]) <= 13.0:
+                    self._drag_mode = "drag_vel"
+                    self._drag_start_w = (sel_b.x, sel_b.y)
+                    self._drag_curr_w = (wx, wy)
+                    return
+            sel_ph = self.get_selected_photon()
+            if sel_ph is not None and not sel_ph.captured and not self.is_running_fn():
+                ph_h = self._photon_handle_screen_pos(sel_ph)
+                if math.hypot(sx - ph_h[0], sy - ph_h[1]) <= 13.0:
+                    self._drag_mode = "drag_photon_dir"
+                    self._drag_start_w = (sel_ph.x, sel_ph.y)
+                    self._drag_curr_w = (wx, wy)
+                    return
+
+            # 2. Hit-test bodies and photons
+            tol = 14.0 / self.zoom
+            best_kind: str | None = None
+            best_id: int | None = None
             best_d = math.inf
             for b in self.world.bodies:
-                if not b.alive:
+                if not b.alive or b.captured:
                     continue
                 d = math.hypot(wx - b.x, wy - b.y)
                 if d <= max(b.radius, tol) and d < best_d:
                     best_d = d
-                    best_b = b
-            self.set_selection(best_b.id if best_b else None)
+                    best_kind = "body"
+                    best_id = b.id
+            for ph in self.world.photons:
+                if ph.captured:
+                    continue
+                d = math.hypot(wx - ph.x, wy - ph.y)
+                if d <= tol and d < best_d:
+                    best_d = d
+                    best_kind = "photon"
+                    best_id = ph.id
+
+            self.set_selection(best_id, best_kind)
+            if best_id is not None and not self.is_running_fn():
+                self._drag_start_w = (wx, wy)
+                self._drag_curr_w = (wx, wy)
+                if best_kind == "body":
+                    obj = self.world.get_body_by_id(best_id)
+                    if obj is not None:
+                        self._drag_mode = "move_body"
+                        self._drag_obj_orig = (obj.x, obj.y)
+                        self._drag_spring_orig = (obj.spring_ax, obj.spring_ay)
+                elif best_kind == "photon":
+                    ph_obj = self.world.get_photon_by_id(best_id)
+                    if ph_obj is not None:
+                        self._drag_mode = "move_photon"
+                        self._drag_obj_orig = (ph_obj.x, ph_obj.y)
             return
 
-        if self.tool == "rel_bh":
+        # Instant-place tools (click!)
+        if self.tool == "rel_kerr_bh":
+            self._push_undo()
             nb = self.world.add_body(
                 {
-                    "name": f"史瓦西黑洞_{len(self.world.bodies) + 1}",
+                    "name": f"克尔旋转黑洞_{len(self.world.bodies) + 1}",
                     "role": "black_hole",
                     "fixed": True,
                     "x": wx,
                     "y": wy,
-                    "r_s": 1.0,
-                    "radius": 1.0,
-                    "rest_mass": 0.5,
-                    "color": "#f5a623",
+                    "r_s": 2.0,
+                    "spin_a": 0.95,
+                    "radius": 2.0,
+                    "rest_mass": 1.0,
+                    "color": "#a855f7",
                 }
             )
-            self.i18n.translate_world_entities(self.world)
-            self.world.capture_authored_state()
-            self.set_selection(nb.id)
-            self.scene_modified.emit()
+            self._finish_body_spawn(nb)
             return
 
         if self.tool == "rel_clock":
+            self._push_undo()
             nb = self.world.add_body(
                 {
                     "name": f"引力原子钟_{len(self.world.bodies) + 1}",
@@ -472,17 +695,77 @@ class RelativityViewport(QWidget):
                     "fixed": True,
                     "x": wx,
                     "y": wy,
-                    "radius": 0.30,
+                    "radius": 0.32,
                     "color": "#38d9f5",
                 }
             )
-            self.i18n.translate_world_entities(self.world)
-            self.world.capture_authored_state()
-            self.set_selection(nb.id)
-            self.scene_modified.emit()
+            self._finish_body_spawn(nb)
             return
 
-        if self.tool in ("rel_star", "rel_photon"):
+        if self.tool == "rel_electron":
+            self._push_undo()
+            nb = self.world.add_body(
+                {
+                    "name": f"自由散射电子_{len(self.world.bodies) + 1}",
+                    "role": "electron",
+                    "fixed": False,
+                    "x": wx,
+                    "y": wy,
+                    "vx": 0.0,
+                    "vy": 0.0,
+                    "rest_mass": 1.0,
+                    "radius": 0.34,
+                    "color": "#38d9f5",
+                }
+            )
+            self._finish_body_spawn(nb)
+            return
+
+        if self.tool == "rel_galaxy":
+            self._push_undo()
+            if not self.world.bodies and not self.world.photons:
+                self.world.length_unit, self.world.time_unit = "Gpc", "Gyr"
+            a_now = self.world.scale_factor_a
+            if is_shift:
+                r_ring = max(2.5, math.hypot(wx, wy))
+                last_g = None
+                for k in range(12):
+                    ang = (k * math.tau) / 12.0
+                    gx, gy = r_ring * math.cos(ang), r_ring * math.sin(ang)
+                    last_g = self.world.add_body(
+                        {
+                            "name": f"共动星系_{len(self.world.bodies) + 1}",
+                            "role": "galaxy",
+                            "fixed": False,
+                            "x": gx,
+                            "y": gy,
+                            "comoving_x": gx / a_now,
+                            "comoving_y": gy / a_now,
+                            "radius": 0.25,
+                            "color": "#f5a623",
+                        }
+                    )
+                if last_g is not None:
+                    self._finish_body_spawn(last_g)
+            else:
+                nb = self.world.add_body(
+                    {
+                        "name": f"共动星系_{len(self.world.bodies) + 1}",
+                        "role": "galaxy",
+                        "fixed": False,
+                        "x": wx,
+                        "y": wy,
+                        "comoving_x": wx / a_now,
+                        "comoving_y": wy / a_now,
+                        "radius": 0.28,
+                        "color": "#60a5fa",
+                    }
+                )
+                self._finish_body_spawn(nb)
+            return
+
+        # Drag-to-launch tools!
+        if self.tool in ("rel_bh", "rel_star", "rel_cluster", "rel_photon", "rel_ship", "rel_particle", "rel_muon", "rel_spring"):
             self._drag_mode = f"spawn_{self.tool}"
             self._drag_start_w = (wx, wy)
             self._drag_curr_w = (wx, wy)
@@ -494,66 +777,286 @@ class RelativityViewport(QWidget):
         u = self.world.length_unit
         p_dec = min(3, int(self.i18n.settings.get("precision", 3)))
         self.lbl_cursor.setText(f"X: {wx:.{p_dec}f} {u}   Y: {wy:.{p_dec}f} {u}")
+        if self.hud_bottom.sizeHint().width() > self.hud_bottom.width():
+            self._layout_overlays()
         if self._drag_mode == "pan":
+            self.auto_frame = False
             self.cam_x = self._pan_cx - (sx - self._pan_sx) / self.zoom
             self.cam_y = self._pan_cy + (sy - self._pan_sy) / self.zoom
             self.update()
-        elif self._drag_mode and self._drag_mode.startswith("spawn_"):
+            return
+        if not self._drag_mode:
+            return
+        if self._drag_mode.startswith("spawn_"):
             self._drag_curr_w = (wx, wy)
             self.update()
+            return
+        # Selecting an object must never overwrite the initial state or consume undo.
+        if not self._drag_changed:
+            if math.dist(self._press_px, (sx, sy)) < 4.0:
+                return
+            self._push_undo()
+            self._drag_changed = True
+        self._apply_drag(wx, wy)
+
+    def _apply_drag(self, wx: float, wy: float) -> None:
+        if self._drag_mode == "move_body":
+            b = self.get_selected_body()
+            if b is not None:
+                dx, dy = wx - self._drag_start_w[0], wy - self._drag_start_w[1]
+                b.x = self._drag_obj_orig[0] + dx
+                b.y = self._drag_obj_orig[1] + dy
+                if b.spring_k > 0.0:
+                    b.spring_ax = self._drag_spring_orig[0] + dx
+                    b.spring_ay = self._drag_spring_orig[1] + dy
+                if b.role == "galaxy":
+                    a_now = self.world.scale_factor_a
+                    b.comoving_x, b.comoving_y = b.x / a_now, b.y / a_now
+                    self.world.sync_cosmology()
+                if b.turnaround_dist:
+                    b.turnaround_origin = (b.x, b.y)
+                    b.turnaround_done = False
+                b.trail = [(b.x, b.y)] if not b.fixed else []
+                # Only the final source position should change the probes' initial data.
+                if b.role != "black_hole":
+                    self.world.sync_gr_state_from_cartesian(b)
+                self.update()
+        elif self._drag_mode == "move_photon":
+            ph = self.get_selected_photon()
+            if ph is not None:
+                dx, dy = wx - self._drag_start_w[0], wy - self._drag_start_w[1]
+                ph.x = self._drag_obj_orig[0] + dx
+                ph.y = self._drag_obj_orig[1] + dy
+                self.world.sync_gr_state_from_cartesian(ph)
+                ph.trail = [(ph.x, ph.y)]
+                self.update()
+        elif self._drag_mode == "drag_vel":
+            b = self.get_selected_body()
+            if b is not None:
+                dx, dy = wx - b.x, wy - b.y
+                distance = math.hypot(dx, dy)
+                length = max(0.0, distance * self.zoom - self._handle_offset(b))
+                beta = min(5.0 if b.newtonian_only else 0.999, length / 100.0)
+                scale = beta * self.world.c / max(1e-12, distance)
+                b.vx, b.vy = dx * scale, dy * scale
+                if b.turnaround_dist:
+                    b.turnaround_origin = (b.x, b.y)
+                    b.turnaround_done = False
+                self.world.sync_gr_state_from_cartesian(b)
+                self.update()
+        elif self._drag_mode == "drag_photon_dir":
+            ph = self.get_selected_photon()
+            if ph is not None:
+                dx, dy = wx - ph.x, wy - ph.y
+                km = math.hypot(dx, dy)
+                if km > 1e-3:
+                    ph.kx, ph.ky = dx / km, dy / km
+                    self.world.sync_gr_state_from_cartesian(ph)
+                self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         mode = self._drag_mode
-        self._drag_mode = None
-        self.setCursor(Qt.CursorShape.ArrowCursor)
-        if not mode or mode == "pan":
+        if not mode or (event.button() != Qt.MouseButton.LeftButton and mode != "pan"):
             return
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if mode == "pan":
+            self._drag_mode = None
+            return
+        # Qt can coalesce mouse moves. Always sample the actual release position.
+        self.mouseMoveEvent(event)
+        self._drag_mode = None
+        if not mode.startswith("spawn_"):
+            if self._drag_changed:
+                self._commit_drag()
+            return
+
         x0, y0 = self._drag_start_w
         x1, y1 = self._drag_curr_w
         dx, dy = x1 - x0, y1 - y0
-        if mode == "spawn_rel_photon":
-            km = math.hypot(dx, dy)
-            kx, ky = (dx / km, dy / km) if km > 0.1 else (1.0, 0.0)
-            self.world.add_photon(
-                {
-                    "name": f"光子_{len(self.world.photons) + 1}",
-                    "x": x0,
-                    "y": y0,
-                    "kx": kx,
-                    "ky": ky,
-                    "wavelength_nm": 510.0,
-                    "color": "#fde047",
-                }
-            )
-            self.i18n.translate_world_entities(self.world)
-            self.world.capture_authored_state()
-            self.scene_modified.emit()
-        elif mode == "spawn_rel_star":
-            vx = dx * 0.08
-            vy = dy * 0.08
-            spd = math.hypot(vx, vy)
-            if spd > 0.92:
-                vx *= 0.92 / spd
-                vy *= 0.92 / spd
+        drag_len = math.hypot(dx, dy)
+        clicked = drag_len * self.zoom < 4.0
+        is_shift = self._drag_shift
+        velocity = self._launch_velocity()
+        if velocity is None:
+            self.refresh_warning(self.i18n.L(
+                "该位置没有可用圆轨道。请先放置单个黑洞，再从更远处尝试。",
+                "No circular orbit here. Place a single black hole and try farther away."
+            ))
+            self.update()
+            return
+        vx, vy = velocity
+        self._push_undo()
+
+        if mode == "spawn_rel_bh":
+            is_dyn = is_shift or not clicked
             nb = self.world.add_body(
                 {
-                    "name": f"相对论天体_{len(self.world.bodies) + 1}",
-                    "role": "star",
+                    "name": (f"双黑洞伴体_{len(self.world.bodies) + 1}" if is_dyn else f"史瓦西黑洞_{len(self.world.bodies) + 1}"),
+                    "role": "black_hole",
+                    "fixed": not is_dyn,
                     "x": x0,
                     "y": y0,
                     "vx": vx,
                     "vy": vy,
-                    "ux": vx,
-                    "uy": vy,
+                    "r_s": 1.0,
+                    "radius": 1.0,
+                    "rest_mass": 0.5,
+                    "color": "#a855f7" if (is_dyn and len(self.world.bodies) % 2 == 1) else "#f5a623",
+                }
+            )
+            self._finish_body_spawn(nb)
+        elif mode == "spawn_rel_photon":
+            km = drag_len
+            kx, ky = (dx / km, dy / km) if not clicked else (1.0, 0.0)
+            nx, ny = -ky, kx
+            offsets = (-2.4, -1.2, 0.0, 1.2, 2.4) if is_shift else (0.0,)
+            last_ph = None
+            for idx_r, off in enumerate(offsets):
+                px, py = x0 + nx * off, y0 + ny * off
+                last_ph = self.world.add_photon(
+                    {
+                        "name": f"{'透镜光束_' if is_shift else '光子_'}{len(self.world.photons) + 1}",
+                        "x": px,
+                        "y": py,
+                        "kx": kx,
+                        "ky": ky,
+                        "energy": 1.0,
+                        "wavelength_nm": 450.0 + (idx_r * 35.0 if is_shift else 60.0),
+                        "color": "#fde047" if not is_shift else ("#38d9f5", "#60a5fa", "#fde047", "#f5a623", "#fb7185")[idx_r],
+                    }
+                )
+            self.i18n.translate_world_entities(self.world)
+            self.world.capture_authored_state()
+            if last_ph is not None:
+                self.set_selection(last_ph.id, "photon")
+            self.scene_modified.emit()
+        elif mode == "spawn_rel_star":
+            nb = self.world.add_body(
+                {
+                    "name": f"相对论天体_{len(self.world.bodies) + 1}",
+                    "role": "star",
+                    "fixed": False,
+                    "x": x0,
+                    "y": y0,
+                    "vx": vx,
+                    "vy": vy,
                     "rest_mass": 1.0,
                     "radius": 0.30,
                     "color": "#f5a623",
                 }
             )
-            self.i18n.translate_world_entities(self.world)
-            self.world.capture_authored_state()
-            self.set_selection(nb.id)
-            self.scene_modified.emit()
+            self._finish_body_spawn(nb)
+        elif mode == "spawn_rel_cluster":
+            r_cl = 0.65
+            core = self.world.add_body(
+                {
+                    "name": f"潮汐星团质元_{len(self.world.bodies) + 1}",
+                    "role": "star",
+                    "fixed": False,
+                    "x": x0,
+                    "y": y0,
+                    "vx": vx,
+                    "vy": vy,
+                    "rest_mass": 1.0,
+                    "radius": 0.16,
+                    "color": "#fde047",
+                    "max_trail": 450,
+                }
+            )
+            for k in range(12):
+                ang = (k * math.tau) / 12.0
+                fx, fy = x0 + r_cl * math.cos(ang), y0 + r_cl * math.sin(ang)
+                col = "#fb7185" if k % 3 == 0 else ("#38d9f5" if k % 3 == 1 else "#f5a623")
+                self.world.add_body(
+                    {
+                        "name": f"潮汐星团质元_{len(self.world.bodies) + 1}",
+                        "role": "particle",
+                        "fixed": False,
+                        "x": fx,
+                        "y": fy,
+                        "vx": vx,
+                        "vy": vy,
+                        "rest_mass": 0.1,
+                        "radius": 0.12,
+                        "color": col,
+                        "max_trail": 400,
+                    }
+                )
+            self._finish_body_spawn(core)
+        elif mode == "spawn_rel_ship":
+            # If clicked without dragging, default to a 1g Rindler starship; if dragged, cruise at drawn β!
+            p_acc = 1.0 if clicked and self.world.effective_physics_mode() == "sr_kinematics" else 0.0
+            nb = self.world.add_body(
+                {
+                    "name": f"光子星舰_{len(self.world.bodies) + 1}",
+                    "role": "starship",
+                    "fixed": False,
+                    "x": x0,
+                    "y": y0,
+                    "vx": vx,
+                    "vy": vy,
+                    "proper_accel": p_acc,
+                    "proper_accel_dir": (1.0, 0.0),
+                    "rest_mass": 1.0,
+                    "radius": 0.50,
+                    "color": "#f5a623",
+                }
+            )
+            self._finish_body_spawn(nb)
+        elif mode == "spawn_rel_particle":
+            nb = self.world.add_body(
+                {
+                    "name": f"高能对撞粒子_{len(self.world.bodies) + 1}",
+                    "role": "particle",
+                    "fixed": False,
+                    "x": x0,
+                    "y": y0,
+                    "vx": vx,
+                    "vy": vy,
+                    "rest_mass": 1.0,
+                    "radius": 0.36,
+                    "collision_mode": "elastic",
+                    "color": "#fb7185" if (len(self.world.bodies) % 2 == 1) else "#38d9f5",
+                }
+            )
+            self._finish_body_spawn(nb)
+        elif mode == "spawn_rel_muon":
+            nb = self.world.add_body(
+                {
+                    "name": f"宇宙线μ子_{len(self.world.bodies) + 1}",
+                    "role": "particle",
+                    "fixed": False,
+                    "x": x0,
+                    "y": y0,
+                    "vx": vx,
+                    "vy": vy,
+                    "rest_mass": 0.1057,
+                    "decay_tau0": 0.66,
+                    "radius": 0.26,
+                    "color": "#34d399",
+                }
+            )
+            self._finish_body_spawn(nb)
+        elif mode == "spawn_rel_spring":
+            bx, by = (x1, y1) if not clicked else (x0 + 3.0, y0)
+            nb = self.world.add_body(
+                {
+                    "name": f"相对论弹簧振子_{len(self.world.bodies) + 1}",
+                    "role": "particle",
+                    "fixed": False,
+                    "x": bx,
+                    "y": by,
+                    "vx": 0.0,
+                    "vy": 0.0,
+                    "rest_mass": 1.0,
+                    "spring_k": 1.5,
+                    "spring_ax": x0,
+                    "spring_ay": y0,
+                    "radius": 0.34,
+                    "color": "#f5a623",
+                }
+            )
+            self._finish_body_spawn(nb)
 
     # ==================== CURVED SPACETIME RENDERING ====================
 
@@ -585,20 +1088,23 @@ class RelativityViewport(QWidget):
         if self.i18n.settings.get("showGrid", True):
             self._draw_spacetime_grid(p, pal, w, h)
 
+        eff_mode = self.world.effective_physics_mode()
+
         # 4. Gravitational-Wave Spiral Ripples (in binary inspiral mode)
-        if self.world.physics_mode == "gr_binary_gw":
+        if eff_mode == "gr_binary_gw":
             self._draw_gw_ripples(p, pal)
 
         # 5. FLRW Hubble Sphere R_H = c / H(t)
-        if self.world.physics_mode == "cosmology_flrw":
+        if eff_mode == "cosmology_flrw":
             self._draw_hubble_sphere(p, pal)
 
         # 6. SR Global Magnetic Field lattice, Atmospheric Muon Layers & Relativistic Springs
-        if abs(self.world.magnetic_bz) > 1e-4:
+        if eff_mode == "sr_kinematics" and abs(self.world.magnetic_bz) > 1e-4:
             self._draw_sr_magnetic_lattice(p, pal, w, h)
-        if any(b.decay_tau0 > 0.0 for b in self.world.bodies):
+        if self.world.length_unit == "km" and any(b.decay_tau0 > 0.0 for b in self.world.bodies):
             self._draw_muon_atmosphere(p, pal, w)
-        self._draw_relativistic_springs(p, pal)
+        if eff_mode == "sr_kinematics":
+            self._draw_relativistic_springs(p, pal)
 
         # 7. Geodesic & Worldline Trails
         if self.i18n.settings.get("showTrails", True):
@@ -609,23 +1115,92 @@ class RelativityViewport(QWidget):
 
         # 9. Relativistic Bodies (Black Holes, Stars, Lorentz-Contracted Starships, Clocks, Galaxies)
         for b in self.world.bodies:
-            if b.alive:
+            if b.alive and not b.captured:
                 self._draw_rel_body(p, b, pal, theme)
 
-        # 10. Velocity Vectors
+        # 10. Velocity Vectors & Interactive Selection Handles
         if self.i18n.settings.get("showVelocity", True):
             self._draw_rel_velocities(p, pal)
+        if not self.is_running_fn() and self.tool == "select":
+            self._draw_selection_handles(p, pal)
 
-        # 11. Spawn drag arrow
+        # 11. Spawn drag preview (velocity vector / spring coil / lensing fan)
         if self._drag_mode and self._drag_mode.startswith("spawn_"):
             x0, y0 = self.world_to_screen(*self._drag_start_w)
             x1, y1 = self.world_to_screen(*self._drag_curr_w)
+            velocity = self._launch_velocity()
+            label = ""
+            if self.tool == "rel_photon":
+                angle = math.atan2(y0 - y1, x1 - x0)
+                label = f"θ = {math.degrees(angle):+.1f}°"
+                if self._drag_shift:
+                    p.setPen(QPen(QColor(pal["selection"]), 1.3, Qt.PenStyle.DashLine))
+                    for d in (-2.4, -1.2, 1.2, 2.4):
+                        offset = QPointF(-math.sin(angle), -math.cos(angle)) * (d * self.zoom)
+                        p.drawLine(QPointF(x0, y0) + offset, QPointF(x1, y1) + offset)
+            elif self.tool == "rel_spring":
+                label = f"Δr = {math.hypot(x1 - x0, y1 - y0) / self.zoom:.2f} {self.world.length_unit}"
+            elif velocity is None:
+                label = self.i18n.L("无可用圆轨道", "No circular orbit")
+            else:
+                vx, vy = velocity
+                label = f"β = {math.hypot(vx, vy) / self.world.c:.3f}"
+                if self.tool == "rel_star" and self._drag_shift:
+                    bh = self.world.get_primary_black_hole()
+                    if bh:
+                        radius = math.dist(self._drag_start_w, (bh.x, bh.y)) * self.zoom
+                        p.setPen(QPen(QColor(pal["selection"]), 1.3, Qt.PenStyle.DotLine))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.drawEllipse(QPointF(*self.world_to_screen(bh.x, bh.y)), radius, radius)
+                        x1, y1 = x0 + 160 * vx / self.world.c, y0 - 160 * vy / self.world.c
             p.setPen(QPen(QColor(pal["selection"]), 2.0, Qt.PenStyle.DashLine))
+            p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+            p.drawText(QPointF(min(w - 126, x1 + 10), max(52.0, y1 - 10)), label)
             p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+            p.setBrush(QColor(pal["selection"]))
+            p.drawEllipse(QPointF(x0, y0), 4.0, 4.0)
+            p.drawEllipse(QPointF(x1, y1), 4.0, 4.0)
+
+        # 11b. Empty Sandbox Hint when canvas has zero entities
+        if not self.world.bodies and not self.world.photons and not self._drag_mode and self.tool == "select":
+            p.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
+            c_h = QColor(pal["text_muted"])
+            c_h.setAlpha(195)
+            p.setPen(c_h)
+            hint = self.i18n.L(
+                "按 B 放置黑洞，再按 M 并按住 Shift 单击远处，建立圆轨道。\\n也可以按 P 拖动发射粒子，或按 G 添加共动星系。",
+                "Press B to place a black hole, then M and Shift-click farther away for a circular orbit.\\nOr launch particles with P or place galaxies with G.",
+            )
+            p.drawText(QRectF(40.0, h * 0.44, w - 80.0, 60.0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, hint)
 
         # 12. Scale bar & Active Spacetime Metric Badges
         self._draw_badges(p, pal, w)
         p.end()
+
+    def _draw_selection_handles(self, p: QPainter, pal: dict[str, str]) -> None:
+        sel_b = self.get_selected_body()
+        if sel_b is not None:
+            vh = self._vel_handle_screen_pos(sel_b)
+            if vh is not None:
+                x0, y0 = self.world_to_screen(sel_b.x, sel_b.y)
+                p.setPen(QPen(QColor(pal["selection"]), 2.0, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(x0, y0), QPointF(vh[0], vh[1]))
+                p.setBrush(QColor(pal["selection"]))
+                p.setPen(QPen(QColor("#020617"), 1.5))
+                p.drawEllipse(QPointF(vh[0], vh[1]), 6.0, 6.0)
+                p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                p.setPen(QColor(pal["selection"]))
+                p.drawText(QPointF(vh[0] + 9.0, vh[1] + 4.0), f"β={sel_b.speed()/self.world.c:.3f}")
+        sel_ph = self.get_selected_photon()
+        if sel_ph is not None and not sel_ph.captured:
+            x0, y0 = self.world_to_screen(sel_ph.x, sel_ph.y)
+            hx, hy = self._photon_handle_screen_pos(sel_ph)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(pal["selection"]), 2.0))
+            p.drawEllipse(QPointF(x0, y0), 9.0, 9.0)
+            p.drawLine(QPointF(x0, y0), QPointF(hx, hy))
+            p.setBrush(QColor(pal["selection"]))
+            p.drawEllipse(QPointF(hx, hy), 5.0, 5.0)
 
     def _warp_point(self, wx: float, wy: float, bhs: list[RelativisticBody]) -> tuple[float, float]:
         """Visually deform spacetime grid toward massive Schwarzschild horizons."""
@@ -645,15 +1220,15 @@ class RelativityViewport(QWidget):
     def _draw_spacetime_grid(self, p: QPainter, pal: dict[str, str], w: float, h: float) -> None:
         p.setBrush(Qt.BrushStyle.NoBrush)
         bhs = [b for b in self.world.bodies if b.alive and b.r_s > 0.0]
-        raw = 72.0 / max(1.0, self.zoom)
+        raw = 72.0 / max(1e-12, self.zoom)
         exp10 = 10.0 ** math.floor(math.log10(max(1e-6, raw)))
         step = exp10
         for m in (1.0, 2.0, 5.0, 10.0):
             if m * exp10 >= raw:
                 step = m * exp10
                 break
-        if self.world.physics_mode == "cosmology_flrw":
-            step = max(0.5, 4.0 * self.world.scale_factor_a)
+        if self.world.effective_physics_mode() == "cosmology_flrw":
+            step = max(step / 5.0, 4.0 * self.world.scale_factor_a)
 
         wl, wt = self.screen_to_world(0.0, 0.0)
         wr, wb = self.screen_to_world(w, h)
@@ -697,19 +1272,21 @@ class RelativityViewport(QWidget):
             y += step
 
     def _draw_gw_ripples(self, p: QPainter, pal: dict[str, str]) -> None:
-        if len(self.world.bodies) < 2:
+        bhs = [b for b in self.world.bodies if b.alive and b.role == "black_hole" and not b.fixed]
+        if len(bhs) < 2:
             return
-        b1, b2 = self.world.bodies[0], self.world.bodies[1]
-        cx, cy = self.world_to_screen(0.0, 0.0)
+        b1, b2 = bhs[0], bhs[1]
+        m1, m2 = b1.rest_mass, b2.rest_mass
+        M = m1 + m2
+        cmx, cmy = (m1 * b1.x + m2 * b2.x) / M, (m1 * b1.y + m2 * b2.y) / M
         phi = math.atan2(b1.y - b2.y, b1.x - b2.x) if not self.world.gw_merged else 0.0
         amp_scale = 0.35 if self.world.gw_merged else min(1.4, 0.45 + self.world.gw_freq * 4.0)
-        # Draw expanding quadrupole spiral wave crests h_+ ~ cos(2*(theta - phi) + k*r)
         for arm in (0.0, math.pi):
             path = QPainterPath()
             for k in range(1, 95):
                 r_w = 2.2 + k * 0.24
                 ang = phi + arm - r_w * max(0.28, self.world.gw_freq * 6.5) + self.world.time * 0.08
-                sx, sy = self.world_to_screen(r_w * math.cos(ang), r_w * math.sin(ang))
+                sx, sy = self.world_to_screen(cmx + r_w * math.cos(ang), cmy + r_w * math.sin(ang))
                 if k == 1:
                     path.moveTo(sx, sy)
                 else:
@@ -724,7 +1301,7 @@ class RelativityViewport(QWidget):
         h_abs = abs(self.world.hubble_h)
         if h_abs <= 1e-5:
             return
-        r_h = self.world.c / h_abs
+        r_h = self.world.cosmology_c / h_abs
         cx, cy = self.world_to_screen(0.0, 0.0)
         r_px = r_h * self.zoom
         is_contracting = self.world.hubble_h < 0.0
@@ -736,11 +1313,11 @@ class RelativityViewport(QWidget):
         p.setPen(col)
         p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         if self.world.omega_m <= 1e-4 and self.world.omega_lambda > 0.5:
-            lbl = f"de Sitter Horizon R_H = {r_h:.2f} Gpc"
+            lbl = f"de Sitter Horizon R_H = {r_h:.2f} {self.world.length_unit}"
         elif is_contracting:
-            lbl = f"Contracting Sphere |c/H| = {r_h:.1f} Gpc (Blueshift)"
+            lbl = f"Contracting Sphere |c/H| = {r_h:.1f} {self.world.length_unit} (Blueshift)"
         else:
-            lbl = f"Hubble Sphere R_H = {r_h:.1f} Gpc (v = c)"
+            lbl = f"Hubble Sphere R_H = {r_h:.1f} {self.world.length_unit} (v = c)"
         p.drawText(QPointF(cx + r_px * 0.65, cy - r_px * 0.65), lbl)
 
     def _draw_muon_atmosphere(self, p: QPainter, pal: dict[str, str], w: float) -> None:
@@ -752,14 +1329,14 @@ class RelativityViewport(QWidget):
         p.setPen(QPen(c_top, 1.5, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(0.0, y_top), QPointF(w, y_top))
         p.setPen(c_top)
-        p.drawText(QPointF(18.0, y_top - 6.0), "Upper Atmosphere Creation Layer (h = 10.0 km)")
+        p.drawText(QPointF(18.0, y_top - 6.0), self.i18n.L("高空产生层 (h = 10 km)", "Upper atmosphere (h = 10 km)"))
 
         c_gnd = QColor("#34d399")
         c_gnd.setAlpha(190)
         p.setPen(QPen(c_gnd, 2.0, Qt.PenStyle.SolidLine))
         p.drawLine(QPointF(0.0, y_gnd), QPointF(w, y_gnd))
         p.setPen(c_gnd)
-        p.drawText(QPointF(18.0, y_gnd + 14.0), "Earth Sea-Level Muon Detector (h = 0.0 km)")
+        p.drawText(QPointF(18.0, y_gnd + 14.0), self.i18n.L("海平面探测器 (h = 0 km)", "Sea-level detector (h = 0 km)"))
 
     def _draw_relativistic_springs(self, p: QPainter, pal: dict[str, str]) -> None:
         for b in self.world.bodies:
@@ -840,7 +1417,7 @@ class RelativityViewport(QWidget):
                 else ph.color
             )
             col = QColor(col_hex)
-            if len(ph.trail) >= 2:
+            if self.i18n.settings.get("showTrails", True) and len(ph.trail) >= 2:
                 path = QPainterPath()
                 path.moveTo(*self.world_to_screen(*ph.trail[0]))
                 for pt in ph.trail[1:]:
@@ -860,12 +1437,12 @@ class RelativityViewport(QWidget):
 
     def _draw_rel_body(self, p: QPainter, b: RelativisticBody, pal: dict[str, str], theme: str) -> None:
         sx, sy = self.world_to_screen(b.x, b.y)
-        is_sel = self.selected_id == b.id
+        is_sel = (self.selected_kind == "body" and self.selected_id == b.id)
         is_dark = theme != "blueprint"
 
         # ---- 1. SCHWARZSCHILD / KERR SPINNING BLACK HOLE ----
         if b.role == "black_hole" and b.r_s > 0.0:
-            is_kerr = abs(b.spin_a) > 1e-4
+            is_kerr = self.world.effective_physics_mode() == "gr_kerr" and abs(b.spin_a) > 1e-4
             if is_kerr:
                 M = 0.5 * b.r_s
                 a = b.spin_a * M
@@ -916,8 +1493,8 @@ class RelativityViewport(QWidget):
                     )
                 p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
                 p.setPen(c_ergo_rim)
-                p.drawText(QPointF(sx + ergo_px * 0.72, sy - ergo_px * 0.78), f"Ergosphere 2M (a*={b.spin_a:.2f})")
-            elif self.world.physics_mode == "gr_schwarzschild":
+                p.drawText(QPointF(sx + ergo_px * 0.72, sy - ergo_px * 0.78), self.i18n.L("能层", "Ergosphere") + f" 2M (a*={b.spin_a:.2f})")
+            elif self.world.effective_physics_mode() == "gr_schwarzschild":
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 c_ph = QColor("#fde047")
                 c_ph.setAlpha(135)
@@ -954,7 +1531,8 @@ class RelativityViewport(QWidget):
         if b.role == "starship":
             spd = b.speed()
             heading = math.atan2(b.vy, b.vx) if spd > 1e-4 else 0.0
-            contraction = 1.0 / max(1.0, b.gamma)
+            is_sr = self.world.effective_physics_mode() == "sr_kinematics"
+            contraction = 1.0 / max(1.0, b.gamma) if is_sr else 1.0
             L0 = max(24.0, b.radius * self.zoom * 1.4)
             L_eff = max(6.0, L0 * contraction)
             H_eff = L0 * 0.42
@@ -988,7 +1566,7 @@ class RelativityViewport(QWidget):
             p.setPen(QColor(b.color))
             p.drawText(
                 QPointF(sx - 44.0, sy - H_eff - 10.0),
-                f"β={spd/self.world.c:.3f}c  γ={b.gamma:.2f}  τ={b.proper_time:.2f}",
+                f"β={spd/self.world.c:.3f}  {'γ' if is_sr else 'dt/dτ'}={b.gamma:.2f}  τ={b.proper_time:.2f}",
             )
             return
 
@@ -1010,7 +1588,7 @@ class RelativityViewport(QWidget):
             p.drawLine(QPointF(sx - 6.0, sy - 6.0), QPointF(sx + 6.0, sy + 6.0))
             p.drawLine(QPointF(sx - 6.0, sy + 6.0), QPointF(sx + 6.0, sy - 6.0))
             p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-            p.drawText(QPointF(sx + 10.0, sy + 4.0), f"DECAY y={b.y:.2f}km")
+            p.drawText(QPointF(sx + 10.0, sy + 4.0), self.i18n.L("衰变", "Decay") + f" y={b.y:.2f} {self.world.length_unit}")
             return
 
         glow = QRadialGradient(sx, sy, r_px * 2.4)
@@ -1036,7 +1614,8 @@ class RelativityViewport(QWidget):
     def _draw_rel_velocities(self, p: QPainter, pal: dict[str, str]) -> None:
         v_col = QColor(pal["vel_color"])
         for b in self.world.bodies:
-            if not b.alive or b.fixed or b.captured or b.role == "black_hole":
+            if (not b.alive or b.fixed or b.captured or b.decayed
+                    or (b is self.get_selected_body() and self.tool == "select" and not self.is_running_fn() and b.role != "galaxy")):
                 continue
             spd = b.speed()
             if spd < 0.02:
@@ -1050,24 +1629,27 @@ class RelativityViewport(QWidget):
             p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
 
     def _draw_badges(self, p: QPainter, pal: dict[str, str], w: float) -> None:
+        eff_mode = self.world.effective_physics_mode()
+        auto_tag = " [AUTO]" if self.world.physics_mode == "auto" else ""
+        c_value = self.world.cosmology_c if eff_mode == "cosmology_flrw" else self.world.c
         badges: list[tuple[str, str]] = [
-            (f"RELATIVITY · c = 1 ({self.world.length_unit}, {self.world.time_unit})", "#f5a623")
+            (f"RELATIVITY{auto_tag} · c = {c_value:.4g} ({self.world.length_unit}, {self.world.time_unit})", "#f5a623")
         ]
-        if self.world.physics_mode == "gr_schwarzschild":
-            badges.append(("Schwarzschild ds² = -(1-r_s/r)dt² + dr²/(1-r_s/r)", "#c084fc"))
-        elif self.world.physics_mode == "gr_kerr":
+        if eff_mode == "gr_schwarzschild":
+            badges.append(("Schwarzschild · photon sphere 1.5 r_s · ISCO 3 r_s", "#c084fc"))
+        elif eff_mode == "gr_kerr":
             bh = self.world.get_primary_black_hole()
             sa = bh.spin_a if bh else 0.95
             M = 0.5 * (bh.r_s if bh else 2.0)
             rp = M + math.sqrt(max(1e-6, M * M - (sa * M) ** 2))
-            badges.append((f"Kerr Metric · a*={sa:.2f} · r₊={rp:.2f}M · Ergo=2.00M", "#c084fc"))
-        elif self.world.physics_mode == "gr_binary_gw":
+            badges.append((f"Kerr Metric · a*={sa:.2f} · r₊={rp/M:.2f}M · Ergo=2.00M", "#c084fc"))
+        elif eff_mode == "gr_binary_gw":
             badges.append(
                 (f"2.5PN Peters-Mathews GW · f={self.world.gw_freq:.4f} · e={self.world.gw_eccentricity:.3f}", "#c084fc")
             )
-        elif self.world.physics_mode == "cosmology_flrw":
+        elif eff_mode == "cosmology_flrw":
             if self.world.omega_k < -0.01:
-                tag = "FLRW Big Crunch (k=+1)"
+                tag = "FLRW (k=+1)"
                 b_col = "#60a5fa" if self.world.hubble_h < 0 else "#fb7185"
             elif self.world.omega_m <= 1e-4 and self.world.omega_lambda > 0.5:
                 tag = "de Sitter Inflation (q≡-1)"
@@ -1078,11 +1660,16 @@ class RelativityViewport(QWidget):
             badges.append(
                 (f"{tag}: a={self.world.scale_factor_a:.3f} · H={self.world.hubble_h:+.3f} · Ωm={self.world.omega_m:.2f} ΩΛ={self.world.omega_lambda:.2f}", b_col)
             )
-        elif abs(self.world.magnetic_bz) > 1e-4:
-            badges.append((f"SR Lorentz Boris · Bz = {self.world.magnetic_bz:+.2f}", "#38d9f5"))
+        elif abs(self.world.magnetic_bz) > 1e-4 or abs(self.world.electric_x) > 1e-4 or abs(self.world.electric_y) > 1e-4:
+            badges.append((f"SR Lorentz Boris · Bz={self.world.magnetic_bz:+.2f} Ex={self.world.electric_x:+.2f}", "#38d9f5"))
 
         y_cur = 14.0
         p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        widest = max(p.fontMetrics().horizontalAdvance(t) for t, _ in badges)
+        if self.hud_top.geometry().right() + widest + 42 > w:
+            y_cur = self.hud_top.geometry().bottom() + 6
+        if not self.warning.isHidden():
+            y_cur = self.warning.geometry().bottom() + 6
         for txt, c_hex in badges:
             tw = p.fontMetrics().horizontalAdvance(txt) + 14.0
             rect = QRectF(w - 14.0 - tw, y_cur, tw, 20.0)

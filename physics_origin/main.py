@@ -60,18 +60,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.smoke_test:
         def _finish_smoke() -> None:
-            for _ in range(max(0, args.steps)):
-                if win.is_relativity:
-                    win.rel_world.step(1.0 / 60.0)
-                    win.rel_viewport.scope.push_sample(win.rel_world, win.rel_viewport.get_selected_body())
-                else:
+            if win.is_relativity:
+                if args.steps > 0 and not win.rel_world.scene_issue():
+                    win._advance_relativity(args.steps)
+                win.rel_viewport.fit_scene()
+                win.rel_viewport.refresh_warning()
+                win._refresh_rel_selection()
+                win.rel_viewport.update()
+            else:
+                for _ in range(max(0, args.steps)):
                     win.world.step(1.0 / 60.0)
                     win.viewport.scope.push_sample(win.world, win.viewport.get_selected_body())
-            if win.is_relativity:
-                win.rel_viewport.fit_scene()
-                win.rel_viewport.update()
-                win.rel_inspector.update_live_telemetry()
-            else:
                 win.viewport.fit_scene()
                 win.viewport.update()
                 win.inspector.update_live_telemetry()

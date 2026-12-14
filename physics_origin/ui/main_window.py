@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from time import perf_counter
 from pathlib import Path
 from typing import Any
 
@@ -67,10 +68,18 @@ SHELF_TOOLS: list[tuple[str, str, str, str]] = [
 
 REL_SHELF_TOOLS: list[tuple[str, str, str, str]] = [
     ("select", "观测", "Select", "V"),
-    ("rel_star", "星体", "Probe", "M"),
-    ("rel_photon", "光子", "Photon", "O"),
     ("rel_bh", "黑洞", "BHole", "B"),
+    ("rel_kerr_bh", "克尔", "Kerr", "R"),
+    ("rel_star", "星体", "Star", "M"),
+    ("rel_cluster", "星团", "Cluster", "T"),
+    ("rel_photon", "光子", "Photon", "O"),
+    ("rel_ship", "星舰", "Ship", "H"),
+    ("rel_particle", "粒子", "Collide", "P"),
+    ("rel_electron", "电子", "Elec", "E"),
+    ("rel_muon", "μ子", "Muon", "U"),
+    ("rel_spring", "弹簧", "Spring", "S"),
     ("rel_clock", "原子钟", "Clock", "K"),
+    ("rel_galaxy", "星系", "Galaxy", "G"),
 ]
 
 
@@ -102,7 +111,9 @@ class PhysicsOriginWindow(QMainWindow):
             else "schwarzschild_precession"
         )
         self.current_file_path: str | None = None
+        self._rel_document_name: str | None = None
         self._undo_stack: list[dict[str, Any]] = []
+        self._rel_undo_stack: list[dict[str, Any]] = []
         self._suppress_template_sig: bool = False
         self._suppress_scrubber: bool = False
         self._frame_tick: int = 0
@@ -153,6 +164,7 @@ class PhysicsOriginWindow(QMainWindow):
             world=self.rel_world,
             i18n=self.i18n,
             is_running_fn=lambda: self.is_running,
+            push_undo_fn=self.push_undo,
             parent=self,
         )
         self.rel_viewport.selection_changed.connect(self._on_rel_selection_changed)
@@ -177,6 +189,9 @@ class PhysicsOriginWindow(QMainWindow):
             i18n=self.i18n,
             on_select=self._on_rel_inspector_select,
             on_modified=self._on_rel_scene_modified,
+            before_edit=self.push_undo,
+            on_duplicate=self.duplicate_selected,
+            on_delete=self.delete_selected,
             parent=self,
         )
         self.inspector_stack.addWidget(self.inspector)
@@ -198,13 +213,28 @@ class PhysicsOriginWindow(QMainWindow):
 
         # 6. 60 Hz Native Qt Simulation Timer
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.setInterval(16)
+        self._rel_last_tick = perf_counter()
+        self._rel_elapsed = 0.0
         self.timer.timeout.connect(self._on_sim_tick)
         self.timer.start()
 
     @property
     def is_relativity(self) -> bool:
         return self.i18n.active_realm == "relativity"
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "lbl_mode"):
+            self._fit_topbar()
+
+    def _fit_topbar(self) -> None:
+        # Keep the file buttons and the model picker usable on a narrow screen.
+        compact = self.is_relativity and self.width() < 1250
+        self.lbl_brand.setVisible(not compact)
+        self.lbl_mode.setVisible(not compact)
+        self.cmb_template.setMinimumWidth(155 if compact else 220)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -254,11 +284,12 @@ class PhysicsOriginWindow(QMainWindow):
         rl.addWidget(self.btn_realm_relativity)
         lay.addWidget(realm_box)
 
-        # Model Selector ComboBox (switches dynamically between 48 Classical & 10 Relativistic models!)
+        # Model Selector ComboBox (switches dynamically between 48 Classical & 22 Relativistic models!)
         self.cmb_template = QComboBox()
         self.cmb_template.setMinimumWidth(220)
         self.cmb_template.setMaximumWidth(350)
         self.cmb_template.setMaxVisibleItems(24)
+        self.cmb_template.currentTextChanged.connect(self.cmb_template.setToolTip)
         self.cmb_template.currentIndexChanged.connect(self._on_template_combo_changed)
         lay.addWidget(self.cmb_template, 1)
 
@@ -338,22 +369,22 @@ class PhysicsOriginWindow(QMainWindow):
         clay.addStretch(1)
         self.shelf_stack.addWidget(classical_shelf)
 
-        # Page 1: Relativistic 5-Tool Spacetime Shelf
+        # Page 1: Relativistic 13-Tool Spacetime Sandbox Shelf
         rel_shelf = QFrame()
         rel_shelf.setObjectName("toolShelf")
         rlay = QVBoxLayout(rel_shelf)
-        rlay.setContentsMargins(5, 10, 5, 8)
+        rlay.setContentsMargins(5, 8, 5, 8)
         rgrid = QGridLayout()
         rgrid.setContentsMargins(0, 0, 0, 0)
         rgrid.setHorizontalSpacing(4)
-        rgrid.setVerticalSpacing(6)
+        rgrid.setVerticalSpacing(4)
         self._rel_tool_buttons: dict[str, QToolButton] = {}
         for idx, (tid, _zh, _en, _key) in enumerate(REL_SHELF_TOOLS):
             btn = QToolButton()
             btn.setObjectName("shelfToolBtn")
             btn.setCheckable(True)
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            btn.setFixedSize(44, 46)
+            btn.setFixedSize(44, 42)
             btn.setChecked(tid == "select")
             btn.clicked.connect(lambda _=False, t=tid: self.select_rel_tool(t))
             self._rel_tool_buttons[tid] = btn
@@ -403,6 +434,7 @@ class PhysicsOriginWindow(QMainWindow):
 
         self.scrubber = QSlider(Qt.Orientation.Horizontal)
         self.scrubber.setRange(0, 0)
+        self.scrubber.sliderPressed.connect(self._pause_rel_scrub)
         self.scrubber.valueChanged.connect(self._on_scrub_changed)
         lay.addWidget(self.scrubber, 1)
 
@@ -435,16 +467,26 @@ class PhysicsOriginWindow(QMainWindow):
         bind("Home", self._reset_active_view)
         bind("Ctrl+Tab", lambda: self.set_realm("classical" if self.is_relativity else "relativity"))
 
+        bound_keys: set[str] = set()
         for tid, _zh, _en, key in SHELF_TOOLS:
-            bind(key, lambda _=False, t=tid: self._hotkey_tool(t))
+            bound_keys.add(key)
+            bind(key, lambda _=False, k=key: self._hotkey_key(k))
+        for _tid, _zh, _en, key in REL_SHELF_TOOLS:
+            if key not in bound_keys:
+                bound_keys.add(key)
+                bind(key, lambda _=False, k=key: self._hotkey_key(k))
 
-    def _hotkey_tool(self, tid: str) -> None:
+    def _hotkey_key(self, key: str) -> None:
         if not self.is_relativity:
-            self.select_tool(tid)
+            for tid, _zh, _en, k in SHELF_TOOLS:
+                if k == key:
+                    self.select_tool(tid)
+                    return
         else:
-            mapping = {"select": "select", "particle": "rel_star", "optics": "rel_photon", "box": "rel_bh", "weld": "rel_clock"}
-            if tid in mapping:
-                self.select_rel_tool(mapping[tid])
+            for tid, _zh, _en, k in REL_SHELF_TOOLS:
+                if k == key:
+                    self.select_rel_tool(tid)
+                    return
 
     def _reset_active_view(self) -> None:
         if self.is_relativity:
@@ -456,6 +498,8 @@ class PhysicsOriginWindow(QMainWindow):
 
     def set_realm(self, realm: str, persist: bool = True) -> None:
         self.set_running(False)
+        if realm != self.i18n.active_realm:
+            self.current_file_path = None
         self.i18n.settings["realm"] = realm
         # Automatically sync active realm's dedicated default (or user-overridden) theme!
         self.i18n.settings["theme"] = self.i18n.active_theme
@@ -471,10 +515,11 @@ class PhysicsOriginWindow(QMainWindow):
         self.viewport_stack.setCurrentIndex(idx)
         self.inspector_stack.setCurrentIndex(idx)
 
-        # Hide classical-only overlay pills (Snap, Force, CoM) in Relativity mode for a clean topbar
+        # Hide classical-only overlay pills (Snap, Force, CoM) in Relativity mode; keep Undo visible in BOTH realms!
         for k in ("snapToGrid", "showForces", "showCom"):
             self._overlay_btns[k].setVisible(not is_rel)
-        self.btn_undo.setVisible(not is_rel)
+        self.btn_undo.setVisible(True)
+        self._fit_topbar()
 
         self.apply_settings_and_theme()
         if is_rel:
@@ -531,6 +576,10 @@ class PhysicsOriginWindow(QMainWindow):
                     selected_row = row_idx
                 row_idx += 1
 
+        if self.is_relativity and self._rel_document_name:
+            title = self.i18n.L("工程", "Project")
+            model.insertRow(0, QStandardItem(f"{title} · {self._rel_document_name}"))
+            selected_row = 0
         self.cmb_template.setModel(model)
         if selected_row >= 0:
             self.cmb_template.setCurrentIndex(selected_row)
@@ -573,8 +622,12 @@ class PhysicsOriginWindow(QMainWindow):
 
     def load_relativity_template(self, key: str) -> None:
         self.set_running(False)
+        self.select_rel_tool("select")
         self.current_rel_key = key
+        was_document = self._rel_document_name is not None
+        self._rel_document_name = None
         self.current_file_path = None
+        self._rel_undo_stack.clear()
 
         sel_id = build_relativistic_template(key, self.rel_world)
         self.rel_world.max_history_frames = int(self.i18n.settings.get("maxHistoryFrames", 1800))
@@ -583,12 +636,18 @@ class PhysicsOriginWindow(QMainWindow):
         self.rel_world.capture_authored_state()
 
         if self.is_relativity:
-            self._sync_template_combo_selection(key)
+            if was_document:
+                self._populate_template_combo()
+            else:
+                self._sync_template_combo_selection(key)
         self.rel_viewport.scope.clear()
-        self.rel_viewport.scope.push_sample(self.rel_world, self.rel_world.get_body_by_id(sel_id))
+        mode = self.rel_world.effective_physics_mode()
+        self.rel_viewport.scope.set_mode("gw" if mode in ("cosmology_flrw", "gr_binary_gw") else "dilation")
+        self.rel_viewport.refresh_warning()
         self.rel_viewport.fit_scene()
         self.rel_inspector.sync_global_fields()
-        self.rel_viewport.set_selection(sel_id)
+        self.rel_inspector.tabs.setCurrentIndex(0)
+        self.rel_viewport.set_selection(sel_id, "body" if sel_id is not None else None)
         self._update_timeline_ui()
 
     def _sync_template_combo_selection(self, key: str) -> None:
@@ -601,7 +660,7 @@ class PhysicsOriginWindow(QMainWindow):
 
     def _on_new_clicked(self) -> None:
         if self.is_relativity:
-            self.load_relativity_template("schwarzschild_precession")
+            self.load_relativity_template("rel_empty")
         else:
             self.load_classical_template("empty")
 
@@ -623,6 +682,7 @@ class PhysicsOriginWindow(QMainWindow):
         self.world.max_history_frames = int(s.get("maxHistoryFrames", 1800))
         self.world.max_trail_length = int(s.get("maxTrailLength", 320))
         self.rel_world.max_history_frames = int(s.get("maxHistoryFrames", 1800))
+        self.rel_world.max_trail_length = max(500, int(s.get("maxTrailLength", 320)) * 2)
         self.i18n.translate_world_entities(self.world)
         self.i18n.translate_world_entities(self.rel_world)
 
@@ -659,7 +719,7 @@ class PhysicsOriginWindow(QMainWindow):
         self.btn_realm_classical.setText(L("经典物理", "Classical"))
         self.btn_realm_relativity.setText(L("✦ 相对论", "✦ Relativity"))
         self.btn_realm_classical.setToolTip(L("切换至 48 个经典物理实验模型 (默认暗夜主题)", "Switch to 48 Classical Physics models (Obsidian default)"))
-        self.btn_realm_relativity.setToolTip(L("切换至 10 个大尺度相对论时空模型 (默认深空主题)", "Switch to 10 Large-Scale Relativity models (Cosmos default)"))
+        self.btn_realm_relativity.setToolTip(L("切换至 22 个大尺度相对论时空模型 (默认深空主题)", "Switch to 22 Large-Scale Relativity models (Cosmos default)"))
 
         self._populate_template_combo()
 
@@ -719,6 +779,8 @@ class PhysicsOriginWindow(QMainWindow):
         self.viewport._layout_overlays()
         self.viewport.update()
         self.rel_viewport._layout_overlays()
+        if key == "showOscilloscope" and self.is_relativity and self.rel_viewport.auto_frame:
+            self.rel_viewport.fit_scene()
         self.rel_viewport.update()
 
     def open_settings_dialog(self) -> None:
@@ -736,7 +798,20 @@ class PhysicsOriginWindow(QMainWindow):
     # ==================== SIMULATION LOOP & TIMELINE ====================
 
     def set_running(self, running: bool) -> None:
+        if running and self.is_relativity:
+            if self.rel_world.scene_issue():
+                self.rel_viewport.refresh_warning()
+                return
+            self.select_rel_tool("select")
+            self._rel_last_tick = perf_counter()
+            self._rel_elapsed = 0.0
+        was_running = self.is_running
         self.is_running = running
+        self.rel_inspector.set_running(running and self.is_relativity)
+        if self.is_relativity:
+            self.rel_viewport.refresh_warning()
+        if was_running and not running and self.is_relativity:
+            self._update_timeline_ui()
         self._update_play_button()
         self.viewport.update()
         self.rel_viewport.update()
@@ -757,18 +832,42 @@ class PhysicsOriginWindow(QMainWindow):
     def toggle_play(self) -> None:
         self.set_running(not self.is_running)
 
+    def _advance_relativity(self, frames: int) -> None:
+        world, vp = self.rel_world, self.rel_viewport
+        previous = [b.id for b in world.bodies if b.alive]
+        for _ in range(frames):
+            world.step(self.sim_speed / 60.0)
+            vp.scope.push_sample(world, vp.get_selected_body(), vp.get_selected_photon())
+            if world.effective_physics_mode() == "cosmology_flrw" and world.cosmology_finished():
+                self.set_running(False)
+                vp.refresh_warning()
+                break
+        if previous != [b.id for b in world.bodies if b.alive]:
+            self.i18n.translate_world_entities(world)
+            self._refresh_rel_selection()
+        vp.keep_in_view()
+        vp.update()
+
+    def _refresh_rel_selection(self) -> None:
+        vp = self.rel_viewport
+        body = vp.get_selected_body()
+        if vp.selected_kind == "body" and (body is None or not body.alive or body not in self.rel_world.bodies):
+            vp.set_selection(None)
+        elif vp.selected_kind == "photon" and vp.get_selected_photon() is None:
+            vp.set_selection(None)
+        else:
+            self.rel_inspector.rebuild_selection(vp.selected_kind, vp.selected_id)
+
     def step_once(self) -> None:
         self.set_running(False)
         dt = (1.0 / 60.0) * self.sim_speed
         if self.is_relativity:
-            n_prev = len(self.rel_world.bodies)
-            self.rel_world.step(dt)
-            if len(self.rel_world.bodies) != n_prev:
-                self.i18n.translate_world_entities(self.rel_world)
-                self.rel_inspector.refresh_outliner()
-            self.rel_viewport.scope.push_sample(self.rel_world, self.rel_viewport.get_selected_body())
-            self.rel_viewport.update()
-            self.rel_inspector.update_live_telemetry()
+            if self.rel_world.scene_issue():
+                self.rel_viewport.refresh_warning()
+                return
+            self._advance_relativity(1)
+            self._refresh_rel_selection()
+            self.rel_viewport.refresh_warning()
         else:
             self.world.step(dt)
             self.viewport.scope.push_sample(self.world, self.viewport.get_selected_body())
@@ -781,11 +880,12 @@ class PhysicsOriginWindow(QMainWindow):
         if self.is_relativity:
             self.rel_world.restore_authored_state()
             self.i18n.translate_world_entities(self.rel_world)
-            self.rel_viewport.scope.clear()
-            self.rel_viewport.scope.push_sample(self.rel_world, self.rel_viewport.get_selected_body())
+            if self.rel_viewport.auto_frame:
+                self.rel_viewport.fit_scene()
+            self._refresh_rel_selection()
+            self._reset_rel_scope()
+            self.rel_viewport.refresh_warning()
             self.rel_viewport.update()
-            self.rel_inspector.sync_global_fields()
-            self.rel_inspector.rebuild_selection(self.rel_viewport.selected_id)
         else:
             self.world.restore_authored_state()
             self.i18n.translate_world_entities(self.world)
@@ -802,13 +902,16 @@ class PhysicsOriginWindow(QMainWindow):
         dt = (1.0 / 60.0) * self.sim_speed
         self._frame_tick += 1
         if self.is_relativity:
-            n_prev = len(self.rel_world.bodies)
-            self.rel_world.step(dt)
-            if len(self.rel_world.bodies) != n_prev:
-                self.i18n.translate_world_entities(self.rel_world)
-                self.rel_inspector.refresh_outliner()
-            self.rel_viewport.scope.push_sample(self.rel_world, self.rel_viewport.get_selected_body())
-            self.rel_viewport.update()
+            # A 16 ms timer is neither exact nor guaranteed to fire once per frame.
+            # Integrate fixed 60 Hz ticks and bound catch-up after a stalled UI.
+            now = perf_counter()
+            self._rel_elapsed = min(4.0 / 60.0, self._rel_elapsed + now - self._rel_last_tick)
+            self._rel_last_tick = now
+            frames = int(self._rel_elapsed * 60.0)
+            if not frames:
+                return
+            self._rel_elapsed -= frames / 60.0
+            self._advance_relativity(frames)
             if self._frame_tick % 3 == 0:
                 self.rel_inspector.update_live_telemetry()
                 self._update_timeline_ui()
@@ -821,19 +924,26 @@ class PhysicsOriginWindow(QMainWindow):
                 self.inspector.update_live_telemetry()
                 self._update_timeline_ui()
 
+    def _pause_rel_scrub(self) -> None:
+        if self.is_relativity:
+            self.set_running(False)
+
     def _on_scrub_changed(self, val: int) -> None:
         if self._suppress_scrubber:
             return
         self.set_running(False)
         if self.is_relativity:
             self.rel_world.scrub_to_history_index(val)
+            self._refresh_rel_selection()
+            self._reset_rel_scope()
+            self.rel_viewport.refresh_warning()
+            self.rel_viewport.keep_in_view()
             self.rel_viewport.update()
-            self.rel_inspector.update_live_telemetry()
         else:
             self.world.scrub_to_history_index(val)
             self.viewport.update()
             self.inspector.update_live_telemetry()
-        self._update_timeline_ui(update_slider=False)
+        self._update_timeline_ui(update_slider=self.is_relativity)
 
     def _update_timeline_ui(self, update_slider: bool = True) -> None:
         p_dec = int(self.i18n.settings.get("precision", 3))
@@ -845,20 +955,34 @@ class PhysicsOriginWindow(QMainWindow):
                 self._suppress_scrubber = True
                 max_idx = max(0, len(self.rel_world.history) - 1)
                 self.scrubber.setRange(0, max_idx)
-                self.scrubber.setValue(max_idx)
+                self.scrubber.setValue(max(0, self.rel_world.history_index))
                 self._suppress_scrubber = False
             tel = self.rel_world.compute_rel_telemetry(self.rel_viewport.get_selected_body())
-            if self.rel_world.physics_mode == "cosmology_flrw":
+            mode = self.rel_world.effective_physics_mode()
+            count = sum(b.alive for b in self.rel_world.bodies)
+            if mode == "cosmology_flrw":
+                q = f"{tel['decel_q']:+.3g}" if tel["hubble_h"] else "—"
                 self.lbl_stats.setText(
-                    f"a(t) {tel['scale_a']:.3f} · H {tel['hubble_h']:+.4f} · q {tel['decel_q']:+.3f} · "
-                    f"{L('星系', 'Galaxies')} {len(self.rel_world.bodies)} · RK4"
+                    f"a(t) {tel['scale_a']:.3f} · H {tel['hubble_h']:+.4f} · q {q} · "
+                    f"{L('星系', 'Galaxies')} {count}"
+                )
+            elif mode == "gr_binary_gw":
+                state = L("已并合", "Merged") if self.rel_world.gw_merged else L("双黑洞", "Binary")
+                self.lbl_stats.setText(f"{state} · f {tel['gw_freq']:.4f} · e {tel['gw_ecc']:.3f} · h+ {tel['gw_strain']:+.4f}")
+            elif mode in ("gr_schwarzschild", "gr_kerr") and self.rel_world.photons:
+                rays = self.rel_world.photons
+                captured = sum(ph.captured for ph in rays)
+                self.lbl_stats.setText(
+                    f"{L('光子', 'Photons')} {len(rays)} · {L('已捕获', 'Captured')} {captured} · "
+                    f"{L('天体', 'Bodies')} {count}"
                 )
             else:
+                rate = "dt/dτ" if mode.startswith("gr_") else "γ"
                 self.lbl_stats.setText(
                     f"E {tel['total_e']:.{min(2, p_dec)}f} mc² · "
-                    f"β_max {tel['max_beta']:.3f}c · γ_max {tel['max_gamma']:.2f} · "
-                    f"{L('天体', 'Bodies')} {len(self.rel_world.bodies)} · "
-                    f"{L('光子', 'γ-Rays')} {len(self.rel_world.photons)} · RK4"
+                    f"β_max {tel['max_beta']:.3f} · {rate}_max {tel['max_gamma']:.2f} · "
+                    f"{L('天体', 'Bodies')} {count} · "
+                    f"{L('光子', 'Photons')} {len(self.rel_world.photons)}"
                 )
             return
 
@@ -895,6 +1019,8 @@ class PhysicsOriginWindow(QMainWindow):
             btn.setIcon(make_tool_icon(tid, active_col if is_cur else icon_col, 20))
 
     def select_rel_tool(self, tool_id: str) -> None:
+        if tool_id != "select" and self.is_relativity and self.is_running:
+            self.set_running(False)
         self.rel_viewport.set_tool(tool_id)
         theme = self.i18n.active_theme
         icon_col = "#b8aed6" if theme == "cosmos" else ("#9ec0e6" if theme == "obsidian" else "#334d70")
@@ -916,27 +1042,63 @@ class PhysicsOriginWindow(QMainWindow):
         self.inspector.update_live_telemetry()
         self._update_timeline_ui()
 
-    def _on_rel_selection_changed(self) -> None:
-        self.rel_inspector.rebuild_selection(self.rel_viewport.selected_id)
+    def _reset_rel_scope(self) -> None:
+        vp = self.rel_viewport
+        vp.scope.clear()
+        vp.scope.push_sample(self.rel_world, vp.get_selected_body(), vp.get_selected_photon())
 
-    def _on_rel_inspector_select(self, bid: int | None) -> None:
-        self.rel_viewport.set_selection(bid)
+    def _on_rel_selection_changed(self) -> None:
+        self._reset_rel_scope()
+        if self.rel_viewport.selected_id is not None:
+            self.rel_inspector.tabs.setCurrentIndex(0)
+        self.rel_inspector.rebuild_selection(self.rel_viewport.selected_kind, self.rel_viewport.selected_id)
+
+    def _on_rel_inspector_select(self, kind: str | None, obj_id: int | None) -> None:
+        self.select_rel_tool("select")
+        self.rel_viewport.set_selection(obj_id, kind)
+        self.rel_inspector.tabs.setCurrentIndex(0)
 
     def _on_rel_scene_modified(self) -> None:
+        self.rel_viewport.refresh_warning()
+        self.rel_viewport.refresh_units()
+        if len(self.rel_world.history) == 1:
+            self._reset_rel_scope()
         self.rel_viewport.update()
         self.rel_inspector.refresh_outliner()
         self.rel_inspector.update_live_telemetry()
         self._update_timeline_ui()
 
+    def _rel_snapshot(self) -> dict[str, Any]:
+        data = self.rel_world.serialize_scene()
+        if self.rel_world.authored_snapshot is not None and self.rel_world.time > 0.0:
+            data["initial_scene"] = self.rel_world.authored_snapshot.copy()
+        return data
+
     def push_undo(self) -> None:
         if self.is_relativity:
+            if self.is_running:
+                self.set_running(False)
+            self._rel_undo_stack.append(self._rel_snapshot())
+            if len(self._rel_undo_stack) > 40:
+                self._rel_undo_stack.pop(0)
             return
         self._undo_stack.append(self.world.serialize_scene())
         if len(self._undo_stack) > 40:
             self._undo_stack.pop(0)
 
     def undo(self) -> None:
-        if self.is_relativity or not self._undo_stack:
+        if self.is_relativity:
+            if not self._rel_undo_stack:
+                return
+            self.set_running(False)
+            snap = self._rel_undo_stack.pop()
+            self.rel_world.load_scene_data(snap)
+            self.i18n.translate_world_entities(self.rel_world)
+            self.rel_inspector.sync_global_fields()
+            self.rel_viewport.set_selection(None, None)
+            self._on_rel_scene_modified()
+            return
+        if not self._undo_stack:
             return
         self.set_running(False)
         snap = self._undo_stack.pop()
@@ -948,7 +1110,52 @@ class PhysicsOriginWindow(QMainWindow):
         self._update_timeline_ui()
 
     def duplicate_selected(self) -> None:
-        if self.is_relativity or self.viewport.selected_kind != "body" or self.viewport.selected_id is None:
+        if self.is_relativity:
+            kind = self.rel_viewport.selected_kind
+            oid = self.rel_viewport.selected_id
+            if kind == "body" and oid is not None:
+                b = self.rel_world.get_body_by_id(oid)
+                if b is None:
+                    return
+                self.push_undo()
+                data = b.serialize()
+                data.pop("id", None)
+                data["x"] = b.x + 1.0
+                data["y"] = b.y + 0.6
+                data["name"] = b.name + " (Copy)"
+                if b.spring_k:
+                    data.update(spring_ax=b.spring_ax + 1.0, spring_ay=b.spring_ay + 0.6)
+                if b.turnaround_dist:
+                    ox, oy = b.turnaround_origin
+                    data["turnaround_origin"] = (ox + 1.0, oy + 0.6)
+                for attr in ("ux", "uy", "kerr_r"):
+                    data.pop(attr, None)
+                nb = self.rel_world.add_body(data)
+                if nb.role == "galaxy":
+                    nb.comoving_x = nb.x / self.rel_world.scale_factor_a
+                    nb.comoving_y = nb.y / self.rel_world.scale_factor_a
+                    self.rel_world.sync_cosmology()
+                self.rel_world.capture_authored_state()
+                self.rel_viewport.set_selection(nb.id, "body")
+                self._on_rel_scene_modified()
+            elif kind == "photon" and oid is not None:
+                ph = self.rel_world.get_photon_by_id(oid)
+                if ph is None:
+                    return
+                self.push_undo()
+                data = ph.serialize()
+                data.pop("id", None)
+                data["y"] = ph.y + 0.8
+                data["name"] = ph.name + " (Copy)"
+                data.pop("emit_r", None)
+                data.pop("b_impact", None)
+                data["captured"] = False
+                nph = self.rel_world.add_photon(data)
+                self.rel_world.capture_authored_state()
+                self.rel_viewport.set_selection(nph.id, "photon")
+                self._on_rel_scene_modified()
+            return
+        if self.viewport.selected_kind != "body" or self.viewport.selected_id is None:
             return
         b = self.world.get_body_by_id(self.viewport.selected_id)
         if b is None:
@@ -966,13 +1173,21 @@ class PhysicsOriginWindow(QMainWindow):
 
     def delete_selected(self) -> None:
         if self.is_relativity:
-            bid = self.rel_viewport.selected_id
-            if bid is not None and len(self.rel_world.bodies) > 1:
-                self.rel_world.bodies = [x for x in self.rel_world.bodies if x.id != bid]
-                self.rel_world._body_map.pop(bid, None)
-                self.rel_world.capture_authored_state()
-                self.rel_viewport.set_selection(None)
-                self._on_rel_scene_modified()
+            kind = self.rel_viewport.selected_kind
+            oid = self.rel_viewport.selected_id
+            if kind is None or oid is None:
+                return
+            self.push_undo()
+            if kind == "body":
+                self.rel_world.bodies = [x for x in self.rel_world.bodies if x.id != oid]
+                removed = self.rel_world._body_map.pop(oid, None)
+                if removed and removed.role in ("black_hole", "galaxy"):
+                    self.rel_world.sync_gr_state_from_cartesian()
+            elif kind == "photon":
+                self.rel_world.photons = [p for p in self.rel_world.photons if p.id != oid]
+            self.rel_world.capture_authored_state()
+            self.rel_viewport.set_selection(None, None)
+            self._on_rel_scene_modified()
             return
         kind = self.viewport.selected_kind
         oid = self.viewport.selected_id
@@ -996,12 +1211,26 @@ class PhysicsOriginWindow(QMainWindow):
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             self.set_running(False)
             if data.get("realm") == "relativity":
-                self.rel_world.load_scene_data(data)
+                self.select_rel_tool("select")
+                # Parse before replacing the active lab, including its rewind target.
+                loaded = RelativisticWorld()
+                loaded.load_scene_data(data)
+                self.rel_world = loaded
+                self.rel_inspector.world = loaded
+                self.rel_viewport.world = loaded
+                self._rel_undo_stack.clear()
+                self._rel_document_name = Path(path).stem
+                self.current_rel_key = "rel_empty"
                 self.i18n.translate_world_entities(self.rel_world)
-                self.rel_world.capture_authored_state()
                 self.set_realm("relativity")
                 self.rel_inspector.sync_global_fields()
-                self.rel_viewport.set_selection(None)
+                target = next((b for b in loaded.bodies if b.alive and not b.fixed and not b.captured), None)
+                if target:
+                    self.rel_viewport.set_selection(target.id, "body")
+                elif loaded.photons:
+                    self.rel_viewport.set_selection(loaded.photons[0].id, "photon")
+                else:
+                    self.rel_viewport.set_selection(None)
             else:
                 self.world.load_scene_data(data)
                 self.i18n.translate_world_entities(self.world)
@@ -1033,7 +1262,7 @@ class PhysicsOriginWindow(QMainWindow):
 
     def save_scene_as_dialog(self) -> None:
         L = self.i18n.L
-        default_name = self.current_rel_key if self.is_relativity else self.current_classical_key
+        default_name = (self._rel_document_name or self.current_rel_key) if self.is_relativity else self.current_classical_key
         path, _ = QFileDialog.getSaveFileName(
             self,
             L("保存物理模型文件", "Save Physics Origin Scene"),
@@ -1045,9 +1274,12 @@ class PhysicsOriginWindow(QMainWindow):
 
     def _write_scene_file(self, path: str) -> None:
         try:
-            data = self.rel_world.serialize_scene() if self.is_relativity else self.world.serialize_scene()
+            data = self._rel_snapshot() if self.is_relativity else self.world.serialize_scene()
             Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             self.current_file_path = path
+            if self.is_relativity:
+                self._rel_document_name = Path(path).stem
+                self._populate_template_combo()
         except Exception as exc:
             QMessageBox.critical(self, self.i18n.L("保存失败", "Failed to Save Scene"), str(exc))
 

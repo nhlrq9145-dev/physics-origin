@@ -35,8 +35,8 @@ def _alloc_rel_id(req: int | None = None) -> int:
 
 def lorentz_gamma(vx: float, vy: float, c: float = 1.0) -> float:
     b2 = (vx * vx + vy * vy) / (c * c)
-    if b2 >= 0.9999995:
-        b2 = 0.9999995
+    if b2 >= 1.0:
+        b2 = 1.0 - 1e-15
     return 1.0 / math.sqrt(1.0 - b2)
 
 
@@ -81,6 +81,7 @@ class RelativisticBody:
         "collision_mode",  # 'none' | 'elastic' | 'inelastic'
         "newtonian_only",
         "turnaround_dist",
+        "turnaround_origin",
         "turnaround_done",
         "cruise_beta",
         "comoving_x",
@@ -133,12 +134,13 @@ class RelativisticBody:
         self.collision_mode: str = str(o.get("collision_mode") or "none")
         self.newtonian_only: bool = bool(o.get("newtonian_only", False))
         self.turnaround_dist: float = float(o.get("turnaround_dist", 0.0))
+        self.turnaround_origin = tuple(o.get("turnaround_origin", (self.x, self.y)))
         self.turnaround_done: bool = bool(o.get("turnaround_done", False))
         self.cruise_beta: float = float(o.get("cruise_beta", 0.0))
         self.comoving_x: float = float(o.get("comoving_x", self.x))
         self.comoving_y: float = float(o.get("comoving_y", self.y))
         self.trail: list[tuple[float, float]] = [(self.x, self.y)] if not self.fixed else []
-        self.max_trail: int = int(o.get("max_trail", 700))
+        self.max_trail: int = max(2, int(o.get("max_trail", 700)))
         self.alive: bool = bool(o.get("alive", True))
         self._zh_name: str | None = None
         self._en_name: str | None = None
@@ -197,6 +199,7 @@ class RelativisticBody:
             "collision_mode": self.collision_mode,
             "newtonian_only": self.newtonian_only,
             "turnaround_dist": self.turnaround_dist,
+            "turnaround_origin": list(self.turnaround_origin),
             "turnaround_done": self.turnaround_done,
             "cruise_beta": self.cruise_beta,
             "comoving_x": self.comoving_x,
@@ -241,14 +244,17 @@ class RelativisticPhoton:
         self.y: float = float(o.get("y", 3.0))
         kx = float(o.get("kx", 1.0))
         ky = float(o.get("ky", 0.0))
-        km = math.hypot(kx, ky) or 1.0
+        # A saved GR ray carries an affine tangent, not just a unit direction.
+        km = 1.0 if "id" in o else math.hypot(kx, ky)
+        if km == 0.0:
+            kx, ky, km = 1.0, 0.0, 1.0
         self.kx: float = kx / km
         self.ky: float = ky / km
         self.energy: float = max(1e-4, float(o.get("energy", 1.0)))
         self.b_impact: float = float(o.get("b_impact", abs(self.x * self.ky - self.y * self.kx)))
         self.emit_r: float = float(o.get("emit_r", math.hypot(self.x, self.y)))
         self.wavelength_nm: float = float(o.get("wavelength_nm", 450.0))
-        self.obs_wavelength_nm: float = self.wavelength_nm
+        self.obs_wavelength_nm = float(o.get("obs_wavelength_nm", self.wavelength_nm))
         self.shapiro_delay_active: bool = bool(o.get("shapiro_delay_active", False))
         self.flat_reference: bool = bool(o.get("flat_reference", False))
         self.compton_scatter_deg: float = float(o.get("compton_scatter_deg", 0.0))
@@ -256,7 +262,7 @@ class RelativisticPhoton:
         self.color: str = str(o.get("color") or "#fde047")
         self.captured: bool = bool(o.get("captured", False))
         self.trail: list[tuple[float, float]] = [(self.x, self.y)]
-        self.max_trail: int = int(o.get("max_trail", 900))
+        self.max_trail: int = max(2, int(o.get("max_trail", 900)))
         self._zh_name: str | None = None
         self._en_name: str | None = None
 
@@ -290,6 +296,7 @@ class RelativisticWorld:
         self.bodies: list[RelativisticBody] = []
         self.photons: list[RelativisticPhoton] = []
         self._body_map: dict[int, RelativisticBody] = {}
+        self._future_bodies: dict[int, RelativisticBody] = {}
 
         # Physics modes:
         #   'gr_schwarzschild' : Schwarzschild geodesics, lensing, Shapiro delay, ISCO, zoom-whirl, tidal disruption
@@ -332,6 +339,7 @@ class RelativisticWorld:
         self.max_history_frames: int = 1800
         self.max_trail_length: int = 700
         self.history: list[dict[str, Any]] = []
+        self.history_index = -1
         self.authored_snapshot: dict[str, Any] | None = None
         self.initial_energy: float = 0.0
 
@@ -339,7 +347,10 @@ class RelativisticWorld:
         self.bodies.clear()
         self.photons.clear()
         self._body_map.clear()
+        self._future_bodies.clear()
         self.history.clear()
+        self.history_index = -1
+        self.authored_snapshot = None
         self.physics_mode = "gr_schwarzschild"
         self.c = 1.0
         self.G = 1.0
@@ -370,11 +381,28 @@ class RelativisticWorld:
         b = opts if isinstance(opts, RelativisticBody) else RelativisticBody(opts)
         self.bodies.append(b)
         self._body_map[b.id] = b
+        # Saved scenes carry IDs and the full integrator state. A new object
+        # instead supplies either screen velocity, proper velocity or Kerr E,L.
+        if isinstance(opts, dict) and not opts.get("id"):
+            mode = self.effective_physics_mode()
+            if b.role == "galaxy" and self.scale_factor_a > 0.0:
+                b.comoving_x = float(opts.get("comoving_x", b.x / self.scale_factor_a))
+                b.comoving_y = float(opts.get("comoving_y", b.y / self.scale_factor_a))
+            if mode in ("gr_schwarzschild", "gr_kerr"):
+                bh = self.get_primary_black_hole()
+                if bh and mode == "gr_kerr" and "kerr_r" in opts and b.kerr_r > bh.r_s * 0.5:
+                    self._kerr_velocity(b, 0.5 * bh.r_s, 0.5 * bh.r_s * bh.spin_a)
+                elif bh and mode == "gr_schwarzschild" and ("ux" in opts or "uy" in opts) and not b.newtonian_only:
+                    self._schwarzschild_velocity(b, bh)
+                else:
+                    self.sync_gr_state_from_cartesian(b)
         return b
 
     def add_photon(self, opts: dict[str, Any] | RelativisticPhoton) -> RelativisticPhoton:
         ph = opts if isinstance(opts, RelativisticPhoton) else RelativisticPhoton(opts)
         self.photons.append(ph)
+        if isinstance(opts, dict) and not opts.get("id") and "emit_r" not in opts:
+            self.sync_gr_state_from_cartesian(ph)
         return ph
 
     def get_body_by_id(self, bid: int | None) -> RelativisticBody | None:
@@ -382,36 +410,289 @@ class RelativisticWorld:
             return None
         return self._body_map.get(bid)
 
+    def get_photon_by_id(self, pid: int | None) -> RelativisticPhoton | None:
+        if pid is None:
+            return None
+        for ph in self.photons:
+            if ph.id == pid:
+                return ph
+        return None
+
     def get_primary_black_hole(self) -> RelativisticBody | None:
         for b in self.bodies:
-            if b.role == "black_hole" and b.r_s > 0.0:
+            if b.alive and b.role == "black_hole" and b.r_s > 0.0:
                 return b
         return None
 
+    def effective_physics_mode(self) -> str:
+        """Resolve 'auto' unified sandbox mode dynamically from what the user built on canvas."""
+        if self.physics_mode != "auto":
+            return self.physics_mode
+        if any(b.alive and b.role == "galaxy" for b in self.bodies):
+            return "cosmology_flrw"
+        dyn_bhs = [b for b in self.bodies if b.alive and b.role == "black_hole" and not b.fixed and b.r_s > 0.0]
+        if len(dyn_bhs) >= 2 or (self.gw_merged and len(dyn_bhs) == 1):
+            return "gr_binary_gw"
+        bhs = [b for b in self.bodies if b.alive and b.role == "black_hole" and b.r_s > 0.0]
+        if any(abs(bh.spin_a) > 1e-4 for bh in bhs):
+            return "gr_kerr"
+        if bhs:
+            return "gr_schwarzschild"
+        return "sr_kinematics"
+
+    @staticmethod
+    def _kerr_frame(r: float, M: float, a: float) -> tuple[float, float, float, float]:
+        """Lapse, angular shift, sqrt(g_rr), sqrt(g_phi_phi) in the equatorial plane."""
+        delta = max(1e-16, r * r - 2.0 * M * r + a * a)
+        gpp = r * r + a * a + 2.0 * M * a * a / r
+        return math.sqrt(delta / gpp), 2.0 * M * a / (r * gpp), r / math.sqrt(delta), math.sqrt(gpp)
+
+    def circular_orbit_velocity(
+        self, x: float, y: float, clockwise: bool = False
+    ) -> tuple[float, float] | None:
+        """Coordinate velocity of a timelike equatorial circular orbit, including unstable orbits."""
+        mode = self.effective_physics_mode()
+        bh = self.get_primary_black_hole()
+        if bh is None or mode not in ("gr_schwarzschild", "gr_kerr"):
+            return None
+        dx, dy = x - bh.x, y - bh.y
+        r = math.hypot(dx, dy)
+        M = 0.5 * bh.r_s
+        a = M * bh.spin_a if mode == "gr_kerr" else 0.0
+        sign = -1.0 if clockwise else 1.0
+        # A massive circular orbit must lie outside the corresponding light ring.
+        if r <= M or (r - 3.0 * M) * math.sqrt(r) + 2.0 * sign * a * math.sqrt(M) <= 1e-12:
+            return None
+        omega = sign * self.c / (math.sqrt(r**3 / M) + sign * a)
+        return -dy * omega, dx * omega
+
+    def _project_gr_velocity(
+        self, dx: float, dy: float, vx: float, vy: float, M: float, a: float
+    ) -> tuple[float, float, float, float, float, float, float] | None:
+        """Project screen velocity into the local light cone, returning velocity and geodesic data."""
+        r = math.hypot(dx, dy)
+        horizon = M + math.sqrt(max(0.0, M * M - a * a))
+        if r <= horizon * 1.001:
+            return None  # Captured on the first substep, never moved out to a synthetic radius.
+        cp, sp = dx / r, dy / r
+        # The editor and arrows use dx/dt, dy/dt. Transform into the
+        # locally non-rotating frame before checking the light cone.
+        lapse, omega, radial, azimuthal = self._kerr_frame(r, M, a)
+        vr = (vx * cp + vy * sp) / self.c
+        w = (vy * cp - vx * sp) / (r * self.c)
+        vr_local = radial * vr / lapse
+        vt_local = azimuthal * (w - omega) / lapse
+        speed = math.hypot(vr_local, vt_local)
+        if speed >= 1.0:
+            scale = 0.999 / speed
+            vr_local *= scale
+            vt_local *= scale
+            vr = vr_local * lapse / radial
+            w = omega + vt_local * lapse / azimuthal
+            vx = self.c * (vr * cp - r * w * sp)
+            vy = self.c * (vr * sp + r * w * cp)
+        gamma_local = 1.0 / math.sqrt(max(1e-15, 1.0 - vr_local**2 - vt_local**2))
+        gamma = gamma_local / lapse
+        ang_mom = gamma_local * vt_local * azimuthal
+        energy = gamma_local * lapse + omega * ang_mom
+        return vx, vy, gamma, energy, ang_mom, 1.0 / lapse - 1.0, vr * gamma
+
+    def constrain_gr_velocity(self, x: float, y: float, vx: float, vy: float) -> tuple[float, float]:
+        """Preview the launch velocity without mutating the world or allocating object IDs."""
+        mode = self.effective_physics_mode()
+        bh = self.get_primary_black_hole()
+        if bh is None or mode not in ("gr_schwarzschild", "gr_kerr"):
+            return vx, vy
+        M = 0.5 * bh.r_s
+        a = M * bh.spin_a if mode == "gr_kerr" else 0.0
+        state = self._project_gr_velocity(x - bh.x, y - bh.y, vx, vy, M, a)
+        return (vx, vy) if state is None else (state[0], state[1])
+
+    def sync_gr_state_from_cartesian(
+        self, obj: RelativisticBody | RelativisticPhoton | None = None
+    ) -> None:
+        """Rebuild geodesic data after editing. Moving the source changes every relative coordinate."""
+        mode = self.effective_physics_mode()
+        bh = self.get_primary_black_hole()
+        if bh is None or mode not in ("gr_schwarzschild", "gr_kerr"):
+            return
+        M = 0.5 * bh.r_s
+        a = M * bh.spin_a if mode == "gr_kerr" else 0.0
+        all_objects = obj is None or isinstance(obj, RelativisticBody) and obj.role == "black_hole"
+        for b in (*self.bodies, *self.photons) if all_objects else (obj,):
+            if b.captured and all_objects:
+                continue
+            dx, dy = b.x - bh.x, b.y - bh.y
+            r = math.hypot(dx, dy)
+            if isinstance(b, RelativisticPhoton):
+                b.emit_r = r
+                b.b_impact = abs(dx * b.ky - dy * b.kx)
+                b.obs_wavelength_nm = b.wavelength_nm
+                b.captured = False
+                continue
+            if b.role == "black_hole" or not b.alive or b.newtonian_only:
+                continue
+            b.captured = False
+            if b.fixed:
+                self._static_clock(b, r, bh.r_s, 0.0)
+                continue
+            state = self._project_gr_velocity(dx, dy, b.vx, b.vy, M, a)
+            if state is None:
+                continue
+            b.vx, b.vy, b.gamma, energy, ang_mom, b.redshift_z, b.kerr_ur = state
+            b.ux, b.uy = b.vx * b.gamma, b.vy * b.gamma
+            b.gr_ang_mom = b.rest_mass * ang_mom
+            b.gr_energy = b.rest_mass * energy
+            b.kerr_r, b.kerr_phi = r, math.atan2(dy, dx)
+
+    def init_kerr_state_from_cartesian(self, b: RelativisticBody) -> None:
+        self.sync_gr_state_from_cartesian(b)
+
+    def sync_all_kerr_bodies_from_cartesian(self) -> None:
+        self.sync_gr_state_from_cartesian()
+
+    @staticmethod
+    def _static_clock(b: RelativisticBody, r: float, r_s: float, h: float) -> None:
+        # No static observer exists at or inside the equatorial static limit.
+        if r <= r_s:
+            return
+        rate = math.sqrt(1.0 - r_s / r)
+        b.proper_time += rate * h
+        b.gamma = 1.0 / rate
+        b.redshift_z = b.gamma - 1.0
+
+    def _schwarzschild_velocity(self, b: RelativisticBody, bh: RelativisticBody) -> None:
+        """Refresh screen velocity and readouts from the spatial four-velocity."""
+        dx, dy = b.x - bh.x, b.y - bh.y
+        r = math.hypot(dx, dy)
+        if r <= bh.r_s * 1.001:
+            return
+        f = 1.0 - bh.r_s / r
+        L = (dx * b.uy - dy * b.ux) / self.c
+        ur = (dx * b.ux + dy * b.uy) / (r * self.c)
+        energy = math.sqrt(ur**2 + f * (1.0 + (L / r)**2))
+        b.gamma = energy / f
+        b.redshift_z = 1.0 / math.sqrt(f) - 1.0
+        b.vx, b.vy = b.ux / b.gamma, b.uy / b.gamma
+        b.gr_energy, b.gr_ang_mom = b.rest_mass * energy, b.rest_mass * L
+
+    def _kerr_velocity(self, b: RelativisticBody, M: float, a: float) -> None:
+        lapse, omega, _, azimuthal = self._kerr_frame(b.kerr_r, M, a)
+        b.gamma = (b.gr_energy - omega * b.gr_ang_mom) / (b.rest_mass * lapse**2)
+        b.redshift_z = 1.0 / lapse - 1.0
+        uphi = omega * b.gamma + b.gr_ang_mom / (b.rest_mass * azimuthal**2)
+        cp, sp = math.cos(b.kerr_phi), math.sin(b.kerr_phi)
+        b.ux = self.c * (b.kerr_ur * cp - b.kerr_r * uphi * sp)
+        b.uy = self.c * (b.kerr_ur * sp + b.kerr_r * uphi * cp)
+        b.vx, b.vy = b.ux / b.gamma, b.uy / b.gamma
+
     # ==================== STEP DISPATCH ====================
+
+    def binary_pair(self) -> tuple[RelativisticBody, RelativisticBody] | None:
+        bodies = [b for b in self.bodies if b.alive]
+        if len(bodies) != 2 or self.photons or any(b.role != "black_hole" for b in bodies):
+            return None
+        return bodies[0], bodies[1]
+
+    def circular_binary_speed(self) -> float | None:
+        """Relative circular speed in the conservative part of the binary model."""
+        pair = self.binary_pair()
+        if not pair:
+            return None
+        a, b = pair
+        r = math.hypot(b.x - a.x, b.y - a.y)
+        gm = self.G * (a.rest_mass + b.rest_mass)
+        if r <= max(1.08 * (a.r_s + b.r_s), 4.0 * gm / self.c**2):
+            return None
+        return math.sqrt(gm / (r - 3.0 * gm / self.c**2))
+
+    def set_circular_binary(self) -> None:
+        pair = self.binary_pair()
+        speed = self.circular_binary_speed()
+        if pair is None or speed is None:
+            return
+        a, b = pair
+        dx, dy = b.x - a.x, b.y - a.y
+        rate = speed / (math.hypot(dx, dy) * (a.rest_mass + b.rest_mass))
+        for body, mass in ((a, -b.rest_mass), (b, a.rest_mass)):
+            body.fixed = False
+            body.vx, body.vy = -dy * rate * mass, dx * rate * mass
+        if self.physics_mode != "auto":
+            self.physics_mode = "gr_binary_gw"
+        self.gw_merged = False
+        self.gw_eccentricity = self.gw_strain_plus = 0.0
+        self.gw_freq = speed / (math.pi * math.hypot(dx, dy))
+
+    def scene_issue(self) -> str | None:
+        """Report incomplete or incompatible setups without discarding the user's work."""
+        mode = self.effective_physics_mode()
+        bodies = [b for b in self.bodies if b.alive]
+        holes = [b for b in bodies if b.role == "black_hole"]
+        if mode == "cosmology_flrw":
+            if self.photons or any(b.role != "galaxy" for b in bodies):
+                return "galaxies_only"
+            if self.cosmology_finished():
+                return "cosmo_limit"
+        elif any(b.role == "galaxy" for b in bodies):
+            return "wrong_galaxy"
+        elif mode == "gr_binary_gw":
+            required = 1 if self.gw_merged else 2
+            if self.photons or len(bodies) != required or len(holes) != required or any(b.fixed for b in holes):
+                return "binary_only"
+        elif mode in ("gr_schwarzschild", "gr_kerr"):
+            if self.binary_pair():
+                return "setup_binary"
+            if len(holes) != 1 or not holes[0].fixed or holes[0].r_s <= 0:
+                return "single_bh"
+            bh = holes[0]
+            for b in bodies:
+                if b is bh:
+                    continue
+                if b.fixed and math.hypot(b.x - bh.x, b.y - bh.y) <= bh.r_s:
+                    return "static_limit"
+                if b.newtonian_only and mode == "gr_kerr":
+                    return "kerr_newton"
+                if b.spring_k or b.proper_accel or b.decay_tau0 or b.collision_mode != "none" or b.turnaround_dist:
+                    return "sr_only"
+        elif mode == "sr_kinematics" and holes:
+            return "no_bh"
+        if not bodies and not self.photons:
+            return "empty"
+        return None
 
     def step(self, dt_visual: float) -> None:
         dt = dt_visual * self.time_scale
         if dt <= 0.0:
             return
+        # Continuing from the playhead creates a new branch. Discard future
+        # split products as well as the samples that described them.
+        if self.history_index + 1 < len(self.history):
+            del self.history[self.history_index + 1:]
+            self._future_bodies.clear()
         n_sub = max(4, self.substeps)
+        mode = self.effective_physics_mode()
+        if mode in ("gr_schwarzschild", "gr_kerr"):
+            bh = self.get_primary_black_hole()
+            if bh:
+                n_sub = max(n_sub, math.ceil(self.c * dt / (0.08 * bh.r_s)))
         h = dt / n_sub
 
-        if self.physics_mode == "gr_schwarzschild":
+        if mode == "gr_schwarzschild":
             for _ in range(n_sub):
                 self._substep_gr_schwarzschild(h)
-        elif self.physics_mode == "gr_kerr":
+        elif mode == "gr_kerr":
             for _ in range(n_sub):
                 self._substep_gr_kerr(h)
-        elif self.physics_mode == "gr_binary_gw":
+        elif mode == "gr_binary_gw":
             for _ in range(n_sub):
                 self._substep_gr_binary_gw(h)
-        elif self.physics_mode == "sr_kinematics":
+        elif mode == "sr_kinematics":
             for _ in range(n_sub):
                 self._substep_sr_kinematics(h)
-        elif self.physics_mode == "cosmology_flrw":
+        elif mode == "cosmology_flrw":
             for _ in range(n_sub):
                 self._substep_cosmology_flrw(h)
+            self._update_cosmology_outputs()
 
         self.time += dt
 
@@ -420,8 +701,9 @@ class RelativisticWorld:
             if not b.fixed and b.alive and not b.captured and not b.decayed and b.role != "galaxy":
                 if not b.trail or math.hypot(b.x - b.trail[-1][0], b.y - b.trail[-1][1]) > 0.03:
                     b.trail.append((b.x, b.y))
-                    if len(b.trail) > cap:
-                        del b.trail[: len(b.trail) - cap]
+                    limit = min(cap, max(2, b.max_trail))
+                    if len(b.trail) > limit:
+                        del b.trail[:-limit]
         for ph in self.photons:
             if not ph.captured:
                 if not ph.trail or math.hypot(ph.x - ph.trail[-1][0], ph.y - ph.trail[-1][1]) > 0.04:
@@ -435,144 +717,86 @@ class RelativisticWorld:
 
     def _substep_gr_schwarzschild(self, h: float) -> None:
         bh = self.get_primary_black_hole()
-        bx, by = (bh.x, bh.y) if bh else (0.0, 0.0)
-        r_s = bh.r_s if bh else 1.0
-        GM = 0.5 * r_s * self.c * self.c
-
-        for b in self.bodies:
-            if b.role == "black_hole" or b.captured or not b.alive:
+        if bh is None:
+            self._substep_sr_kinematics(h)
+            return
+        r_s, c = bh.r_s, self.c
+        for b in (*self.bodies, *self.photons):
+            photon = isinstance(b, RelativisticPhoton)
+            if b.captured:
                 continue
-            rx, ry = b.x - bx, b.y - by
-            r = math.hypot(rx, ry)
-
-            if b.fixed or b.role == "clock":
-                factor = math.sqrt(max(1e-6, 1.0 - r_s / max(r, r_s * 1.0001)))
-                b.proper_time += factor * h
-                b.gamma = 1.0 / factor
-                b.redshift_z = (1.0 / factor) - 1.0
+            if photon:
+                if b.flat_reference:
+                    b.x += b.kx * c * h
+                    b.y += b.ky * c * h
+                    continue
+            elif b.role == "black_hole" or not b.alive:
                 continue
-
-            if b.newtonian_only:
-                def acc_newt(px: float, py: float, vx: float, vy: float) -> tuple[float, float]:
-                    dx, dy = px - bx, py - by
-                    rr = math.hypot(dx, dy)
-                    if rr < r_s * 0.5:
-                        return (0.0, 0.0)
-                    inv_r3 = -GM / (rr * rr * rr)
-                    return (inv_r3 * dx, inv_r3 * dy)
-
-                k1x, k1y = b.vx, b.vy
-                k1vx, k1vy = acc_newt(b.x, b.y, b.vx, b.vy)
-                k2x, k2y = b.vx + 0.5 * h * k1vx, b.vy + 0.5 * h * k1vy
-                k2vx, k2vy = acc_newt(b.x + 0.5 * h * k1x, b.y + 0.5 * h * k1y, k2x, k2y)
-                k3x, k3y = b.vx + 0.5 * h * k2vx, b.vy + 0.5 * h * k2vy
-                k3vx, k3vy = acc_newt(b.x + 0.5 * h * k2x, b.y + 0.5 * h * k2y, k3x, k3y)
-                k4x, k4y = b.vx + h * k3vx, b.vy + h * k3vy
-                k4vx, k4vy = acc_newt(b.x + h * k3x, b.y + h * k3y, k4x, k4y)
-
-                b.x += (h / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
-                b.y += (h / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
-                b.vx += (h / 6.0) * (k1vx + 2.0 * k2vx + 2.0 * k3vx + k4vx)
-                b.vy += (h / 6.0) * (k1vy + 2.0 * k2vy + 2.0 * k3vy + k4vy)
-                b.proper_time += h
-                b.gamma = 1.0
+            x, y = b.x - bh.x, b.y - bh.y
+            r = math.hypot(x, y)
+            if not photon and b.fixed:
+                self._static_clock(b, r, r_s, h)
                 continue
-
-            L_spec = rx * b.uy - ry * b.ux
-            f_r = max(1e-4, 1.0 - r_s / max(r, r_s * 1.0005))
-            u_r = (rx * b.ux + ry * b.uy) / max(1e-6, r)
-            E_gr = math.sqrt(max(1e-6, u_r * u_r + f_r * (self.c * self.c + (L_spec * L_spec) / (r * r))))
-            dtau_dt = (self.c * f_r) / E_gr
-            d_tau = h * dtau_dt
-            b.gamma = 1.0 / max(1e-5, dtau_dt)
-            b.redshift_z = (1.0 / math.sqrt(f_r)) - 1.0
-            b.gr_energy = b.rest_mass * E_gr
-
-            def acc_gr(px: float, py: float, ux: float, uy: float) -> tuple[float, float]:
-                dx, dy = px - bx, py - by
-                rr = math.hypot(dx, dy)
-                if rr <= r_s * 1.005:
-                    return (0.0, 0.0)
-                L = dx * uy - dy * ux
-                inv_r3 = 1.0 / (rr * rr * rr)
-                inv_r5 = inv_r3 / (rr * rr)
-                coeff = -GM * inv_r3 - (3.0 * GM * L * L / (self.c * self.c)) * inv_r5
-                return (coeff * dx, coeff * dy)
-
-            k1x, k1y = b.ux, b.uy
-            k1ux, k1uy = acc_gr(b.x, b.y, b.ux, b.uy)
-            k2x, k2y = b.ux + 0.5 * d_tau * k1ux, b.uy + 0.5 * d_tau * k1uy
-            k2ux, k2uy = acc_gr(b.x + 0.5 * d_tau * k1x, b.y + 0.5 * d_tau * k1y, k2x, k2y)
-            k3x, k3y = b.ux + 0.5 * d_tau * k2ux, b.uy + 0.5 * d_tau * k2uy
-            k3ux, k3uy = acc_gr(b.x + 0.5 * d_tau * k2x, b.y + 0.5 * d_tau * k2y, k3x, k3y)
-            k4x, k4y = b.ux + d_tau * k3ux, b.uy + d_tau * k3uy
-            k4ux, k4uy = acc_gr(b.x + d_tau * k3x, b.y + d_tau * k3y, k4x, k4y)
-
-            b.x += (d_tau / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
-            b.y += (d_tau / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
-            b.ux += (d_tau / 6.0) * (k1ux + 2.0 * k2ux + 2.0 * k3ux + k4ux)
-            b.uy += (d_tau / 6.0) * (k1uy + 2.0 * k2uy + 2.0 * k3uy + k4uy)
-            b.vx = b.ux * dtau_dt
-            b.vy = b.uy * dtau_dt
-            b.proper_time += d_tau
-
-            if math.hypot(b.x - bx, b.y - by) <= r_s * 1.02:
+            newton = not photon and b.newtonian_only
+            if r <= r_s * 1.001 and not newton:
                 b.captured = True
-                b.vx = b.vy = b.ux = b.uy = 0.0
-
-        for ph in self.photons:
-            if ph.captured:
+                if not photon:
+                    b.vx = b.vy = b.ux = b.uy = 0.0
                 continue
-            if ph.flat_reference:
-                ph.x += ph.kx * self.c * h
-                ph.y += ph.ky * self.c * h
-                continue
-
-            r_now = math.hypot(ph.x - bx, ph.y - by)
-            if r_now <= r_s * 1.03:
-                ph.captured = True
-                continue
-            if r_now > 140.0 * max(1.0, r_s):
-                continue
-
-            # Exact Schwarzschild Null Geodesic integrated in coordinate time t:
-            # Conserved null energy E_gamma = sqrt(k_r^2 + (1 - r_s/r) * h_ang^2 / r^2),
-            # exact d(lambda)/dt = c * (1 - r_s/r) / E_gamma -> satisfies ds^2 = 0 to machine precision!
-            dx0, dy0 = ph.x - bx, ph.y - by
-            h0 = dx0 * ph.ky - dy0 * ph.kx
-            kr0 = (dx0 * ph.kx + dy0 * ph.ky) / max(1e-6, r_now)
-            f0 = max(1e-4, 1.0 - r_s / max(r_now, r_s * 1.005))
-            e_gamma = math.sqrt(max(1e-6, kr0 * kr0 + f0 * (h0 * h0) / (r_now * r_now)))
-
-            def null_t_rhs(px: float, py: float, kx: float, ky: float) -> tuple[float, float, float, float]:
-                dx, dy = px - bx, py - by
-                rr = math.hypot(dx, dy)
-                if rr <= r_s * 1.005:
-                    return (0.0, 0.0, 0.0, 0.0)
-                f_loc = max(1e-4, 1.0 - r_s / rr)
-                dl_dt = (self.c * f_loc) / e_gamma
-                h_ang = dx * ky - dy * kx
-                coeff = -1.5 * r_s * h_ang * h_ang / (rr**5)
-                return (kx * dl_dt, ky * dl_dt, coeff * dx * dl_dt, coeff * dy * dl_dt)
-
-            k1 = null_t_rhs(ph.x, ph.y, ph.kx, ph.ky)
-            k2 = null_t_rhs(ph.x + 0.5 * h * k1[0], ph.y + 0.5 * h * k1[1], ph.kx + 0.5 * h * k1[2], ph.ky + 0.5 * h * k1[3])
-            k3 = null_t_rhs(ph.x + 0.5 * h * k2[0], ph.y + 0.5 * h * k2[1], ph.kx + 0.5 * h * k2[2], ph.ky + 0.5 * h * k2[3])
-            k4 = null_t_rhs(ph.x + h * k3[0], ph.y + h * k3[1], ph.kx + h * k3[2], ph.ky + h * k3[3])
-
-            ph.x += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
-            ph.y += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
-            ph.kx += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
-            ph.ky += (h / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3])
-
-            r_new = math.hypot(ph.x - bx, ph.y - by)
-            if r_new <= r_s * 1.03:
-                ph.captured = True
+            if photon:
+                ux, uy = b.kx, b.ky
+            elif newton:
+                ux, uy = b.vx, b.vy
             else:
-                f_emit = max(1e-4, 1.0 - r_s / max(ph.emit_r, r_s * 1.01))
-                f_now = max(1e-4, 1.0 - r_s / max(r_new, r_s * 1.01))
-                # Exact physical Schwarzschild gravitational redshift wavelength (unclamped!)
-                ph.obs_wavelength_nm = ph.wavelength_nm * math.sqrt(f_now / f_emit)
+                ux, uy = b.ux, b.uy
+
+            # L and E are constant along a step. Integrate proper/affine time
+            # as a fifth RK4 component: dτ/dt changes at every intermediate r.
+            GM = 0.0 if photon else 0.5 * r_s * c * c
+            if newton:
+                correction = 0.0
+            else:
+                L = x * uy - y * ux
+                ur = (x * ux + y * uy) / r
+                norm = 0.0 if photon else c * c
+                E = math.sqrt(ur * ur + (1.0 - r_s / r) * (norm + (L / r)**2))
+                correction = 1.5 * r_s * L * L
+
+            def rates(px: float, py: float, u: float, v: float) -> tuple[float, float, float, float, float]:
+                rr = math.hypot(px, py)
+                if rr <= r_s * (0.5 if newton else 1.0):
+                    return 0.0, 0.0, 0.0, 0.0, 0.0
+                scale = 1.0 if newton else c * (1.0 - r_s / rr) / max(E, 1e-15)
+                acc = -(GM + correction / (rr * rr)) * scale / (rr * rr * rr)
+                return scale * u, scale * v, acc * px, acc * py, scale
+
+            half = 0.5 * h
+            k1 = rates(x, y, ux, uy)
+            k2 = rates(x + half * k1[0], y + half * k1[1], ux + half * k1[2], uy + half * k1[3])
+            k3 = rates(x + half * k2[0], y + half * k2[1], ux + half * k2[2], uy + half * k2[3])
+            k4 = rates(x + h * k3[0], y + h * k3[1], ux + h * k3[2], uy + h * k3[3])
+
+            b.x += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+            b.y += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+            ux += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+            uy += (h / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3])
+            r_new = math.hypot(b.x - bh.x, b.y - bh.y)
+            b.captured = not newton and r_new <= r_s * 1.001
+            if photon:
+                b.kx, b.ky = ux, uy
+                if not b.captured:
+                    f_emit = 1.0 - r_s / max(b.emit_r, r_s * 1.001)
+                    b.obs_wavelength_nm = b.wavelength_nm * math.sqrt((1.0 - r_s / r_new) / f_emit)
+            else:
+                b.proper_time += (h / 6.0) * (k1[4] + 2.0 * k2[4] + 2.0 * k3[4] + k4[4])
+                if newton:
+                    b.vx, b.vy = ux, uy
+                    b.gamma = 1.0
+                elif b.captured:
+                    b.vx = b.vy = b.ux = b.uy = 0.0
+                else:
+                    b.ux, b.uy = ux, uy
+                    self._schwarzschild_velocity(b, bh)
 
     # ---------- 2. Exact Kerr Equatorial Spinning Black Hole Metric (Frame Dragging & Penrose Process) ----------
 
@@ -586,54 +810,93 @@ class RelativisticWorld:
         """
         bh = self.get_primary_black_hole()
         if bh is None:
+            self._substep_sr_kinematics(h)
             return
         bx, by = bh.x, bh.y
         M = 0.5 * bh.r_s
         a = bh.spin_a * M
-        r_plus = M + math.sqrt(max(1e-6, M * M - a * a))
-
+        r_plus = M + math.sqrt(max(0.0, M * M - a * a))
+        cutoff = r_plus * 1.001
+        dt = self.c * h
         new_fragments: list[RelativisticBody] = []
 
-        for b in self.bodies:
-            if b.role == "black_hole" or b.captured or not b.alive or b.fixed:
+        for b in (*self.bodies, *self.photons):
+            if b.captured:
+                continue
+            photon = isinstance(b, RelativisticPhoton)
+            if photon:
+                if b.flat_reference:
+                    b.x += dt * b.kx
+                    b.y += dt * b.ky
+                    continue
+            elif b.role == "black_hole" or not b.alive:
+                continue
+            dx, dy = b.x - bx, b.y - by
+            r0 = math.hypot(dx, dy)
+            if not photon and b.fixed:
+                self._static_clock(b, r0, bh.r_s, h)
+                continue
+            if r0 <= cutoff:
+                b.captured = True
+                if not photon:
+                    b.vx = b.vy = b.ux = b.uy = b.kerr_ur = 0.0
                 continue
 
-            E = b.gr_energy / max(1e-6, b.rest_mass)  # specific Killing energy (can be NEGATIVE in ergosphere!)
-            L = b.gr_ang_mom / max(1e-6, b.rest_mass)  # specific angular momentum
+            if photon:
+                # Spatial affine tangent relative to the azimuthal shift:
+                # (dr/dλ, r(dφ/dλ - ω dt/dλ)). This stays regular at the
+                # static limit and agrees with the Schwarzschild ray when a=0.
+                lapse, omega, radial, azimuthal = self._kerr_frame(r0, M, a)
+                ur0 = (dx * b.kx + dy * b.ky) / r0
+                uphi = (dx * b.ky - dy * b.kx) / (r0 * r0)
+                L = azimuthal**2 * uphi
+                E = lapse * math.hypot(radial * ur0, azimuthal * uphi) + omega * L
+                phi0 = math.atan2(dy, dx)
+                norm = 0.0
+            else:
+                E = b.gr_energy / b.rest_mass
+                L = b.gr_ang_mom / b.rest_mass
+                phi0, ur0 = b.kerr_phi, b.kerr_ur
+                norm = 1.0
 
-            def kerr_t_rhs(r_v: float, ur_v: float) -> tuple[float, float, float, float, float]:
-                rr = max(r_plus * 1.002, r_v)
-                delta = max(1e-6, rr * rr - 2.0 * M * rr + a * a)
-                dur = (
-                    -M / (rr * rr)
-                    - (a * a * (E * E - 1.0) - L * L) / (rr**3)
-                    - 3.0 * M * ((L - a * E) ** 2) / (rr**4)
-                )
+            c2 = a * a * (E * E - norm) - L * L
+            c3 = 3.0 * M * (L - a * E)**2
+
+            def kerr_t_rhs(r_v: float, ur_v: float) -> tuple[float, float, float, float]:
+                rr = max(cutoff, r_v)
+                delta = rr * rr - 2.0 * M * rr + a * a
+                dur = -(M * norm + (c2 + c3 / rr) / rr) / (rr * rr)
                 dphi = ((1.0 - 2.0 * M / rr) * L + (2.0 * M * a / rr) * E) / delta
-                dt_dtau = max(0.05, ((rr * rr + a * a + (2.0 * M * a * a) / rr) * E - (2.0 * M * a / rr) * L) / delta)
-                inv_dt = 1.0 / dt_dtau
-                return (ur_v * inv_dt, dur * inv_dt, dphi * inv_dt, inv_dt, dt_dtau)
+                inv_dt = delta / max(1e-15, (rr * rr + a * a + (2.0 * M * a * a) / rr) * E - (2.0 * M * a / rr) * L)
+                return ur_v * inv_dt, dur * inv_dt, dphi * inv_dt, inv_dt
 
-            # Exact 4-stage coordinate-time RK4 with ZERO artificial clamping on dt/dtau!
-            r0, phi0, ur0 = b.kerr_r, b.kerr_phi, b.kerr_ur
             k1 = kerr_t_rhs(r0, ur0)
-            k2 = kerr_t_rhs(r0 + 0.5 * h * k1[0], ur0 + 0.5 * h * k1[1])
-            k3 = kerr_t_rhs(r0 + 0.5 * h * k2[0], ur0 + 0.5 * h * k2[1])
-            k4 = kerr_t_rhs(r0 + h * k3[0], ur0 + h * k3[1])
+            k2 = kerr_t_rhs(r0 + 0.5 * dt * k1[0], ur0 + 0.5 * dt * k1[1])
+            k3 = kerr_t_rhs(r0 + 0.5 * dt * k2[0], ur0 + 0.5 * dt * k2[1])
+            k4 = kerr_t_rhs(r0 + dt * k3[0], ur0 + dt * k3[1])
+            r = r0 + (dt / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+            ur = ur0 + (dt / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+            phi = phi0 + (dt / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
 
-            b.kerr_r = r0 + (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
-            b.kerr_ur = ur0 + (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
-            b.kerr_phi = phi0 + (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+            cp, sp = math.cos(phi), math.sin(phi)
+            b.x, b.y = bx + r * cp, by + r * sp
+            b.captured = r <= cutoff
+            if photon:
+                if not b.captured:
+                    lapse, omega, _, azimuthal = self._kerr_frame(r, M, a)
+                    vt = r * L / azimuthal**2
+                    b.kx, b.ky = ur * cp - vt * sp, ur * sp + vt * cp
+                    # Redshift between locally non-rotating observers.
+                    le, we, _, _ = self._kerr_frame(max(cutoff, b.emit_r), M, a)
+                    b.obs_wavelength_nm = b.wavelength_nm * (E - we * L) * lapse / (le * max(1e-15, E - omega * L))
+                continue
+
+            b.kerr_r, b.kerr_phi, b.kerr_ur = r, phi, ur
             b.proper_time += (h / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3])
-
-            kf = kerr_t_rhs(b.kerr_r, b.kerr_ur)
-            b.gamma = kf[4]
-            cp, sp = math.cos(b.kerr_phi), math.sin(b.kerr_phi)
-            b.x = bx + b.kerr_r * cp
-            b.y = by + b.kerr_r * sp
-            # Exact Boyer-Lindquist equatorial coordinate velocity (dx/dt, dy/dt)
-            b.vx = kf[0] * cp - b.kerr_r * kf[2] * sp
-            b.vy = kf[0] * sp + b.kerr_r * kf[2] * cp
+            if b.captured:
+                b.vx = b.vy = b.ux = b.uy = b.kerr_ur = 0.0
+                continue
+            self._kerr_velocity(b, M, a)
 
             # Penrose Ergosphere Split Trigger (r_+ < r < 2M = r_ergo):
             # Exact Wald (1974) / Chandrasekhar covariant decay in the local ZAMO orthonormal tetrad!
@@ -642,7 +905,7 @@ class RelativisticWorld:
             if (
                 b.penrose_split_r > 0.0
                 and not b.penrose_done
-                and r_plus * 1.04 < b.kerr_r <= b.penrose_split_r
+                and cutoff < b.kerr_r <= b.penrose_split_r < bh.r_s
             ):
                 b.penrose_done = True
                 r_sp = b.kerr_r
@@ -725,11 +988,9 @@ class RelativisticWorld:
                         "max_trail": 700,
                     }
                 )
+                self._kerr_velocity(b, M, a)
+                self._kerr_velocity(frag_a, M, a)
                 new_fragments.append(frag_a)
-
-            if b.kerr_r <= r_plus * 1.04:
-                b.captured = True
-                b.vx = b.vy = b.kerr_ur = 0.0
 
         for nf in new_fragments:
             self.add_body(nf)
@@ -737,15 +998,51 @@ class RelativisticWorld:
     # ---------- 3. Binary Black Hole 1PN + 2.5PN Peters-Mathews GW Inspiral ----------
 
     def _substep_gr_binary_gw(self, h: float) -> None:
-        if len(self.bodies) < 2 or self.gw_merged:
+        bhs = [b for b in self.bodies if b.alive and b.role == "black_hole" and not b.fixed and b.r_s > 0.0]
+        if len(bhs) < 2 or self.gw_merged:
             self.gw_strain_plus *= math.exp(-h * 1.8)
+            if self.gw_merged and len(bhs) == 1:
+                remnant = bhs[0]
+                remnant.x += remnant.vx * h
+                remnant.y += remnant.vy * h
             return
-        b1, b2 = self.bodies[0], self.bodies[1]
+        b1, b2 = bhs[0], bhs[1]
         m1, m2 = b1.rest_mass, b2.rest_mass
         M = m1 + m2
         mu = (m1 * m2) / M
+        # Preserve user-authored center-of-mass position & drift!
+        cmx = (m1 * b1.x + m2 * b2.x) / M
+        cmy = (m1 * b1.y + m2 * b2.y) / M
+        cmvx = (m1 * b1.vx + m2 * b2.vx) / M
+        cmvy = (m1 * b1.vy + m2 * b2.vy) / M
         G = self.G
         c = self.c
+        contact = (b1.r_s + b2.r_s) * 1.08
+
+        def merge() -> None:
+            # Illustrative 5% radiated mass, no recoil. Continue the original
+            # center-of-mass drift and remove the pair's orbital readouts.
+            self.gw_merged = True
+            self.gw_freq = self.gw_eccentricity = 0.0
+            b1.x = b2.x = cmx + cmvx * h
+            b1.y = b2.y = cmy + cmvy * h
+            b1.vx, b1.vy = cmvx, cmvy
+            b2.vx = b2.vy = 0.0
+            b1.rest_mass = M * 0.95
+            b1.radius = b1.r_s = 2.0 * G * b1.rest_mass / (c * c)
+            b2.alive = False
+
+        if math.hypot(b1.x - b2.x, b1.y - b2.y) <= contact:
+            merge()
+            return
+        # Resolve contact even at fast playback. A single large RK stage
+        # through r=0 would evaluate the PN forces far outside their domain.
+        max_dt = 0.04 * contact / c
+        if h > max_dt:
+            parts = int(h / max_dt) + 1
+            for _ in range(parts):
+                self._substep_gr_binary_gw(h / parts)
+            return
 
         def rel_acc(rx: float, ry: float, vx: float, vy: float) -> tuple[float, float]:
             r = math.hypot(rx, ry)
@@ -755,8 +1052,7 @@ class RelativisticWorld:
             gm_r3 = gm_r / (r * r)
             L_rel = rx * vy - ry * vx
             gr_1pn = (3.0 * G * M * L_rel * L_rel) / (c * c * (r**5))
-            # Exact full 2.5PN Damour-Deruelle / Iyer-Will GW radiation-reaction acceleration
-            # (valid for ALL eccentricities 0 <= e < 1; reduces to exact -32/5*G^3*M^2*mu/(c^5*r^4)*v for circular!):
+            # Leading 2.5PN radiation reaction, a weak-field approximation.
             v2 = vx * vx + vy * vy
             rdot = (rx * vx + ry * vy) / r
             pref = self.gw_strength * (8.0 / 5.0) * (G * G * M * mu) / ((c**5) * (r**3))
@@ -783,12 +1079,30 @@ class RelativisticWorld:
         vx += (h / 6.0) * (k1vx + 2.0 * k2vx + 2.0 * k3vx + k4vx)
         vy += (h / 6.0) * (k1vy + 2.0 * k2vy + 2.0 * k3vy + k4vy)
 
-        b1.x, b1.y = (m2 / M) * rx, (m2 / M) * ry
-        b2.x, b2.y = -(m1 / M) * rx, -(m1 / M) * ry
-        b1.vx, b1.vy = (m2 / M) * vx, (m2 / M) * vy
-        b2.vx, b2.vy = -(m1 / M) * vx, -(m1 / M) * vy
-
         r_sep = math.hypot(rx, ry)
+        if r_sep <= contact:
+            merge()
+            return
+        # The PN approximation can predict a superluminal component for
+        # extreme close encounters. In that regime only, shorten the relative
+        # velocity along its current direction, preserving the CM drift.
+        for fraction in (m2 / M, -m1 / M):
+            dx, dy = fraction * vx, fraction * vy
+            speed2 = (cmvx + dx)**2 + (cmvy + dy)**2
+            if speed2 >= c * c:
+                u2 = dx * dx + dy * dy
+                dot = cmvx * dx + cmvy * dy
+                margin = max(0.0, c * c - cmvx * cmvx - cmvy * cmvy)
+                scale = (math.sqrt(dot * dot + u2 * margin) - dot) / max(1e-20, u2)
+                vx *= scale * 0.999
+                vy *= scale * 0.999
+        cmx += cmvx * h
+        cmy += cmvy * h
+        b1.x, b1.y = cmx + (m2 / M) * rx, cmy + (m2 / M) * ry
+        b2.x, b2.y = cmx - (m1 / M) * rx, cmy - (m1 / M) * ry
+        b1.vx, b1.vy = cmvx + (m2 / M) * vx, cmvy + (m2 / M) * vy
+        b2.vx, b2.vy = cmvx - (m1 / M) * vx, cmvy - (m1 / M) * vy
+
         phi = math.atan2(ry, rx)
         L_spec = abs(rx * vy - ry * vx)
         omega = L_spec / max(1e-4, r_sep * r_sep)
@@ -805,151 +1119,52 @@ class RelativisticWorld:
         ecc2 = 1.0 + (2.0 * e_orb * L_spec * L_spec) / ((G * M) ** 2)
         self.gw_eccentricity = math.sqrt(max(0.0, ecc2))
 
-        if r_sep <= (b1.r_s + b2.r_s) * 1.08:
-            self.gw_merged = True
-            b1.x = b1.y = b2.x = b2.y = 0.0
-            b1.vx = b1.vy = b2.vx = b2.vy = 0.0
-            b1.r_s = (b1.r_s + b2.r_s) * 0.95
-            b1.radius = b1.r_s
-            b2.alive = False
-
     # ---------- 4. Special Relativity (Twin, Synchrotron, Collider, Rindler, Muons, Compton, SR Spring) ----------
 
     def _substep_sr_kinematics(self, h: float) -> None:
         c = self.c
-        c2 = c * c
+        # Subdivide fast playback if two particles could pass completely through
+        # one another between contact checks. The smallest allowed radius is 0.05.
+        if c * h > 0.05:
+            min_radius = min(
+                (b.radius for b in self.bodies if b.alive and not b.decayed
+                 and (b.collision_mode != "none" or (self.photons and b.role == "electron"))),
+                default=math.inf,
+            )
+            if c * h > min_radius:
+                parts = int(c * h / min_radius) + 1
+                for _ in range(parts):
+                    self._substep_sr_kinematics(h / parts)
+                return
+
         for b in self.bodies:
-            if b.fixed or not b.alive or b.decayed:
-                if b.fixed and b.alive:
-                    b.proper_time += h
-                    b.gamma = 1.0
+            if not b.alive or b.decayed or b.captured:
                 continue
-
-            if b.turnaround_dist > 0.0 and not b.turnaround_done and b.x >= b.turnaround_dist:
-                b.vx = -abs(b.vx)
-                b.turnaround_done = True
-            elif b.turnaround_dist > 0.0 and b.turnaround_done and b.x <= 0.0:
-                b.x = 0.0
-                b.vx = 0.0
-                b.vy = 0.0
-
-            # 1. Relativistic Hookean Spring Oscillator: d(gamma*m0*v)/dt = -k*(x - anchor)
-            if b.spring_k > 0.0:
-                k_sp = b.spring_k
-                m0 = b.rest_mass
-                ax_0, ay_0 = b.spring_ax, b.spring_ay
-                if b.newtonian_only:
-                    def acc_nw_sp(px: float, py: float) -> tuple[float, float]:
-                        return (-k_sp * (px - ax_0) / m0, -k_sp * (py - ay_0) / m0)
-
-                    k1x, k1y = b.vx, b.vy
-                    k1vx, k1vy = acc_nw_sp(b.x, b.y)
-                    k2x, k2y = b.vx + 0.5 * h * k1vx, b.vy + 0.5 * h * k1vy
-                    k2vx, k2vy = acc_nw_sp(b.x + 0.5 * h * k1x, b.y + 0.5 * h * k1y)
-                    k3x, k3y = b.vx + 0.5 * h * k2vx, b.vy + 0.5 * h * k2vy
-                    k3vx, k3vy = acc_nw_sp(b.x + 0.5 * h * k2x, b.y + 0.5 * h * k2y)
-                    k4x, k4y = b.vx + h * k3vx, b.vy + h * k3vy
-                    k4vx, k4vy = acc_nw_sp(b.x + h * k3x, b.y + h * k3y)
-                    b.x += (h / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
-                    b.y += (h / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
-                    b.vx += (h / 6.0) * (k1vx + 2.0 * k2vx + 2.0 * k3vx + k4vx)
-                    b.vy += (h / 6.0) * (k1vy + 2.0 * k2vy + 2.0 * k3vy + k4vy)
-                    b.gamma = 1.0
-                    b.proper_time += h
-                else:
-                    # Exact RK4 on (x, y, px, py) where v = p / sqrt(m0^2 + p^2/c^2) -> strictly |v| < c!
-                    g0 = lorentz_gamma(b.vx, b.vy, c)
-                    px0, py0 = g0 * m0 * b.vx, g0 * m0 * b.vy
-
-                    def sp_rhs(x_v: float, y_v: float, px_v: float, py_v: float) -> tuple[float, float, float, float]:
-                        denom = math.sqrt(m0 * m0 + (px_v * px_v + py_v * py_v) / c2)
-                        return (px_v / denom, py_v / denom, -k_sp * (x_v - ax_0), -k_sp * (y_v - ay_0))
-
-                    k1 = sp_rhs(b.x, b.y, px0, py0)
-                    k2 = sp_rhs(b.x + 0.5 * h * k1[0], b.y + 0.5 * h * k1[1], px0 + 0.5 * h * k1[2], py0 + 0.5 * h * k1[3])
-                    k3 = sp_rhs(b.x + 0.5 * h * k2[0], b.y + 0.5 * h * k2[1], px0 + 0.5 * h * k2[2], py0 + 0.5 * h * k2[3])
-                    k4 = sp_rhs(b.x + h * k3[0], b.y + h * k3[1], px0 + h * k3[2], py0 + h * k3[3])
-
-                    b.x += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
-                    b.y += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
-                    px_n = px0 + (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
-                    py_n = py0 + (h / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3])
-                    g_n = math.sqrt(1.0 + (px_n * px_n + py_n * py_n) / (m0 * m0 * c2))
-                    b.vx = px_n / (g_n * m0)
-                    b.vy = py_n / (g_n * m0)
-                    b.gamma = g_n
-                    b.proper_time += h / g_n
-                continue
-
-            # 2. Constant Proper Acceleration (Exact Rindler Hyperbolic Motion)
-            if b.proper_accel != 0.0:
-                g0 = lorentz_gamma(b.vx, b.vy, c)
-                ux, uy = g0 * b.vx, g0 * b.vy
-                ax_p = b.proper_accel * b.proper_accel_dir[0]
-                ay_p = b.proper_accel * b.proper_accel_dir[1]
-                ux_mid = ux + 0.5 * ax_p * h
-                uy_mid = uy + 0.5 * ay_p * h
-                g_mid = math.sqrt(1.0 + (ux_mid * ux_mid + uy_mid * uy_mid) / c2)
-                b.x += (ux_mid / g_mid) * h
-                b.y += (uy_mid / g_mid) * h
-                ux_new = ux + ax_p * h
-                uy_new = uy + ay_p * h
-                g_new = math.sqrt(1.0 + (ux_new * ux_new + uy_new * uy_new) / c2)
-                b.vx = ux_new / g_new
-                b.vy = uy_new / g_new
-                b.gamma = g_new
-                b.proper_time += h / g_mid
-                continue
-
-            # 3. Electromagnetic Lorentz Force (Relativistic Boris vs Newtonian)
-            if b.charge != 0.0 and (self.electric_x != 0.0 or self.electric_y != 0.0 or self.magnetic_bz != 0.0):
-                qm = b.charge / b.rest_mass
-                if b.newtonian_only:
-                    vx_m = b.vx + 0.5 * h * qm * self.electric_x
-                    vy_m = b.vy + 0.5 * h * qm * self.electric_y
-                    tz = 0.5 * h * qm * self.magnetic_bz
-                    sz = 2.0 * tz / (1.0 + tz * tz)
-                    vpx = vx_m + vy_m * tz
-                    vpy = vy_m - vx_m * tz
-                    b.vx = vx_m + vpy * sz + 0.5 * h * qm * self.electric_x
-                    b.vy = vy_m - vpx * sz + 0.5 * h * qm * self.electric_y
-                    b.x += b.vx * h
-                    b.y += b.vy * h
-                    b.gamma = 1.0
-                    b.proper_time += h
-                else:
-                    g0 = lorentz_gamma(b.vx, b.vy, c)
-                    ux_m = g0 * b.vx + 0.5 * h * qm * self.electric_x
-                    uy_m = g0 * b.vy + 0.5 * h * qm * self.electric_y
-                    g_mid = math.sqrt(1.0 + (ux_m * ux_m + uy_m * uy_m) / c2)
-                    tz = (0.5 * h * qm * self.magnetic_bz) / g_mid
-                    sz = 2.0 * tz / (1.0 + tz * tz)
-                    upx = ux_m + uy_m * tz
-                    upy = uy_m - ux_m * tz
-                    ux_n = ux_m + upy * sz + 0.5 * h * qm * self.electric_x
-                    uy_n = uy_m - upx * sz + 0.5 * h * qm * self.electric_y
-                    g_n = math.sqrt(1.0 + (ux_n * ux_n + uy_n * uy_n) / c2)
-                    b.vx = ux_n / g_n
-                    b.vy = uy_n / g_n
-                    b.x += b.vx * h
-                    b.y += b.vy * h
-                    b.gamma = g_n
-                    b.proper_time += h / g_n
-                continue
-
-            # 4. Free Inertial Drift + Muon Proper-Time Decay
-            b.x += b.vx * h
-            b.y += b.vy * h
-            if b.newtonian_only:
-                b.gamma = 1.0
+            if b.fixed:
                 b.proper_time += h
-            else:
-                g = lorentz_gamma(b.vx, b.vy, c)
-                b.gamma = g
-                b.proper_time += h / g
+                b.gamma = 1.0
+                continue
+            if b.decay_tau0 <= 0.0:
+                self._advance_sr_body(b, h)
+                continue
 
-            if b.decay_tau0 > 0.0 and b.proper_time >= b.decay_tau0:
+            # All motion branches age in proper time, including accelerated
+            # particles. Locate a decay within the step instead of overshooting.
+            before = (b.x, b.y, b.vx, b.vy, b.proper_time, b.turnaround_done)
+            self._advance_sr_body(b, h)
+            if b.proper_time >= b.decay_tau0:
+                lo, hi = 0.0, h
+                for _ in range(36):
+                    mid = (lo + hi) * 0.5
+                    b.x, b.y, b.vx, b.vy, b.proper_time, b.turnaround_done = before
+                    self._advance_sr_body(b, mid)
+                    if b.proper_time < b.decay_tau0:
+                        lo = mid
+                    else:
+                        hi = mid
+                b.proper_time = b.decay_tau0
                 b.decayed = True
+                b.gamma = 1.0
                 b.vx = b.vy = 0.0
                 b.color = "#64748b"
 
@@ -959,11 +1174,19 @@ class RelativisticWorld:
                 continue
             ph.x += ph.kx * c * h
             ph.y += ph.ky * c * h
-            if ph.compton_scatter_deg != 0.0 and not ph.compton_done:
+            if not ph.compton_done:
                 for el in self.bodies:
-                    if el.role != "electron" or not el.alive:
+                    if el.role != "electron" or not el.alive or el.fixed or el.decayed or el.captured:
                         continue
-                    if math.hypot(ph.x - el.x, ph.y - el.y) <= el.radius + 0.25:
+                    hit_r = el.radius
+                    if math.hypot(ph.x - el.x, ph.y - el.y) <= hit_r:
+                        # Zero requests a visual scattering angle based on the impact offset.
+                        if abs(ph.compton_scatter_deg) < 1e-6:
+                            rx_e, ry_e = ph.x - el.x, ph.y - el.y
+                            b_signed = ry_e * ph.kx - rx_e * ph.ky
+                            b_frac = max(-0.95, min(0.95, b_signed / max(1e-4, hit_r)))
+                            th_deg = math.degrees(2.0 * math.acos(abs(b_frac)))
+                            ph.compton_scatter_deg = max(25.0, min(165.0, th_deg)) * (1.0 if b_signed >= 0.0 else -1.0)
                         self._resolve_compton_scattering(ph, el)
                         break
 
@@ -971,11 +1194,11 @@ class RelativisticWorld:
         n = len(self.bodies)
         for i in range(n):
             a = self.bodies[i]
-            if not a.alive or a.collision_mode == "none":
+            if not a.alive or a.fixed or a.decayed or a.captured or a.collision_mode == "none":
                 continue
             for j in range(i + 1, n):
                 b = self.bodies[j]
-                if not b.alive or b.collision_mode == "none":
+                if not b.alive or b.fixed or b.decayed or b.captured or b.collision_mode == "none":
                     continue
                 dx, dy = b.x - a.x, b.y - a.y
                 r_sum = a.radius + b.radius
@@ -991,11 +1214,132 @@ class RelativisticWorld:
                 else:
                     self._resolve_sr_elastic(a, b, nx, ny)
 
+    def _advance_sr_body(self, b: RelativisticBody, h: float) -> None:
+        """Advance from the current velocity, including all applied forces."""
+        c = self.c
+        qm = b.charge / b.rest_mass
+        ax = qm * self.electric_x + b.proper_accel * b.proper_accel_dir[0]
+        ay = qm * self.electric_y + b.proper_accel * b.proper_accel_dir[1]
+        bz = qm * self.magnetic_bz
+        g0 = 1.0 if b.newtonian_only else lorentz_gamma(b.vx, b.vy, c)
+
+        if bz != 0.0:
+            # Centered Boris push in u = gamma*v. Evaluate forces at the
+            # midpoint and use a stable rotation even for a strong magnetic field.
+            k = b.spring_k / b.rest_mass
+            steps = max(1, math.ceil(h * math.sqrt(k) / 0.2))
+            half = 0.5 * h / steps
+            ux, uy = g0 * b.vx, g0 * b.vy
+            for _ in range(steps):
+                b.x += half * b.vx
+                b.y += half * b.vy
+                hx = half * (ax - k * (b.x - b.spring_ax))
+                hy = half * (ay - k * (b.y - b.spring_ay))
+                ux += hx
+                uy += hy
+                gm = 1.0 if b.newtonian_only else math.hypot(1.0, ux / c, uy / c)
+                t = half * bz / gm
+                s = 2.0 * t / (1.0 + t * t)
+                ux, uy = ux + s * (uy - ux * t) + hx, uy - s * (ux + uy * t) + hy
+                b.gamma = 1.0 if b.newtonian_only else math.hypot(1.0, ux / c, uy / c)
+                b.vx, b.vy = ux / b.gamma, uy / b.gamma
+                b.x += half * b.vx
+                b.y += half * b.vy
+                b.proper_time += 2.0 * half / gm
+        elif b.spring_k > 0.0:
+            self._advance_sr_spring(b, h, ax, ay, g0)
+        elif ax != 0.0 or ay != 0.0:
+            # Uniform force: the component of u normal to the force is constant.
+            # Integrate both x and tau analytically along the hyperbola.
+            a = math.hypot(ax, ay)
+            nx, ny = ax / a, ay / a
+            u0 = g0 * (b.vx * nx + b.vy * ny)
+            ut = g0 * (-b.vx * ny + b.vy * nx)
+            u1 = u0 + a * h
+            g1 = 1.0 if b.newtonian_only else math.hypot(1.0, u1 / c, ut / c)
+            if b.newtonian_only:
+                dtau = h
+            else:
+                # tanh((rapidity_1 - rapidity_0)/2) = (u1-u0)/(c*(g1+g0)).
+                dtau = (2.0 * c / a) * math.atanh(a * h / (c * (g0 + g1)))
+            ds = h * (u0 + u1) / (g0 + g1)
+            b.x += nx * ds - ny * ut * dtau
+            b.y += ny * ds + nx * ut * dtau
+            b.vx, b.vy = (nx * u1 - ny * ut) / g1, (ny * u1 + nx * ut) / g1
+            b.gamma = g1
+            b.proper_time += dtau
+        else:
+            b.gamma = g0
+            if b.turnaround_dist > 0.0 and b.speed() > 0.0:
+                self._advance_twin_trip(b, h)
+            else:
+                b.x += b.vx * h
+                b.y += b.vy * h
+                b.proper_time += h / g0
+
+    @staticmethod
+    def _advance_twin_trip(b: RelativisticBody, h: float) -> None:
+        """Split the interval at the destination and reunion, in any direction."""
+        ox, oy = b.turnaround_origin
+        speed = b.speed()
+        distance = math.hypot(b.x - ox, b.y - oy)
+        if not b.turnaround_done:
+            outbound = max(0.0, (b.turnaround_dist - distance) / speed)
+            dt = min(h, outbound)
+            b.x += b.vx * dt
+            b.y += b.vy * dt
+            b.proper_time += dt / b.gamma
+            if h < outbound:
+                return
+            h -= dt
+            b.turnaround_done = True
+            b.vx, b.vy = -b.vx, -b.vy
+            distance = math.hypot(b.x - ox, b.y - oy)
+        inbound = distance / speed
+        dt = min(h, inbound)
+        b.proper_time += dt / b.gamma
+        if h < inbound:
+            b.x += b.vx * dt
+            b.y += b.vy * dt
+        else:
+            b.x, b.y = ox, oy
+            b.vx = b.vy = 0.0
+            b.gamma = 1.0
+            b.proper_time += h - dt
+
+    def _advance_sr_spring(self, b: RelativisticBody, h: float, ax: float, ay: float, g0: float) -> None:
+        """Integrate (x, y, gamma*vx, gamma*vy, tau) together with RK4."""
+        c = self.c
+        k = b.spring_k / b.rest_mass
+        # Avoid an unstable explicit step for stiff/light springs at fast playback.
+        steps = max(1, math.ceil(h * math.sqrt(k) / 0.2))
+        dt = h / steps
+        ux, uy = g0 * b.vx, g0 * b.vy
+
+        def rhs(x: float, y: float, u: float, v: float) -> tuple[float, float, float, float, float]:
+            inv_g = 1.0 if b.newtonian_only else 1.0 / math.hypot(1.0, u / c, v / c)
+            vx, vy = u * inv_g, v * inv_g
+            return vx, vy, ax - k * (x - b.spring_ax), ay - k * (y - b.spring_ay), inv_g
+
+        for _ in range(steps):
+            half = 0.5 * dt
+            k1 = rhs(b.x, b.y, ux, uy)
+            k2 = rhs(b.x + half * k1[0], b.y + half * k1[1], ux + half * k1[2], uy + half * k1[3])
+            k3 = rhs(b.x + half * k2[0], b.y + half * k2[1], ux + half * k2[2], uy + half * k2[3])
+            k4 = rhs(b.x + dt * k3[0], b.y + dt * k3[1], ux + dt * k3[2], uy + dt * k3[3])
+            dx, dy, du, dv, dtau = (
+                (dt / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) for i in range(5)
+            )
+            b.x += dx
+            b.y += dy
+            ux += du
+            uy += dv
+            b.proper_time += dtau
+        b.gamma = 1.0 if b.newtonian_only else math.hypot(1.0, ux / c, uy / c)
+        b.vx, b.vy = ux / b.gamma, uy / b.gamma
+
     def _resolve_compton_scattering(self, ph: RelativisticPhoton, el: RelativisticBody) -> None:
-        """Exact Compton Formula from 4-momentum conservation:
-           E_g' = E_g / (1 + (E_g / (m_e c^2)) * (1 - cos theta))
-           p_e' = p_g - p_g',  E_e' = m_e c^2 + E_g - E_g',  v_e' = p_e' c^2 / E_e'!
-        """
+        """Solve the electron mass shell for the specified lab scattering angle."""
         c = self.c
         c2 = c * c
         me = el.rest_mass
@@ -1004,8 +1348,12 @@ class RelativisticWorld:
         in_ang = math.atan2(ph.ky, ph.kx)
         out_ang = in_ang + th
 
-        # Exact Compton scattered photon energy
-        Eg_p = Eg / (1.0 + (Eg / (me * c2)) * (1.0 - math.cos(th)))
+        # Retain the incident electron momentum for moving or previously hit targets.
+        Ee = el.relativistic_energy(c)
+        px, py = el.relativistic_momentum(c)
+        in_proj = px * ph.kx + py * ph.ky
+        out_proj = px * math.cos(out_ang) + py * math.sin(out_ang)
+        Eg_p = Eg * (Ee - c * in_proj) / (Ee - c * out_proj + Eg * (1.0 - math.cos(th)))
         pg_x, pg_y = (Eg / c) * ph.kx, (Eg / c) * ph.ky
         ph.kx, ph.ky = math.cos(out_ang), math.sin(out_ang)
         pg_px, pg_py = (Eg_p / c) * ph.kx, (Eg_p / c) * ph.ky
@@ -1016,9 +1364,9 @@ class RelativisticWorld:
         ph.compton_done = True
 
         # Exact recoil electron 4-momentum
-        pe_x = pg_x - pg_px
-        pe_y = pg_y - pg_py
-        Ee_p = me * c2 + (Eg - Eg_p)
+        pe_x = px + pg_x - pg_px
+        pe_y = py + pg_y - pg_py
+        Ee_p = Ee + (Eg - Eg_p)
         el.vx = (pe_x * c2) / Ee_p
         el.vy = (pe_y * c2) / Ee_p
         el.gamma = Ee_p / (me * c2)
@@ -1034,7 +1382,7 @@ class RelativisticWorld:
         M_rest = math.sqrt(max(1e-9, (Et * Et) / (c2 * c2) - (pxt * pxt + pyt * pyt) / c2))
         a.rest_mass = M_rest
         a.vx, a.vy = (pxt * c2) / Et, (pyt * c2) / Et
-        a.x, a.y = 0.5 * (a.x + b.x), 0.5 * (a.y + b.y)
+        a.x, a.y = (Ea * a.x + Eb * b.x) / Et, (Ea * a.y + Eb * b.y) / Et
         a.radius = max(a.radius, b.radius) * 1.28
         a.gamma = lorentz_gamma(a.vx, a.vy, c)
         a.color = "#f5a623"
@@ -1075,52 +1423,95 @@ class RelativisticWorld:
 
     # ---------- 5. Exact 2nd-Order Curved FLRW Friedmann Cosmology (LambdaCDM / Big Crunch / de Sitter) ----------
 
+    _MIN_SCALE = 0.08
+    _MAX_SCALE = 1e9
+
+    def cosmology_finished(self) -> bool:
+        """Numerical cutoffs for collapse and for extreme expansion in the viewport."""
+        return (self.scale_factor_a <= self._MIN_SCALE and self.a_dot == 0.0
+                or self.scale_factor_a >= self._MAX_SCALE)
+
+    @property
+    def cosmology_c(self) -> float:
+        if (self.length_unit, self.time_unit) == ("Gpc", "Gyr"):
+            # Gpc/Gyr = pc/Julian year. Retain c = 1 for the other geometric unit systems.
+            metres_per_parsec = 149_597_870_700 * 648_000 / math.pi
+            return 299_792_458 * (365.25 * 86_400) / metres_per_parsec
+        return self.c
+
+    @staticmethod
+    def cosmology_rate2(a: float, omega_m: float, omega_lambda: float) -> float:
+        """Return (a_dot/H0)^2, negative when no real initial condition exists."""
+        if a <= 0.0:
+            return -math.inf
+        return omega_m / a + (1.0 - omega_m - omega_lambda) + omega_lambda * a * a
+
+    def sync_cosmology(self, *, contracting: bool | None = None) -> bool:
+        """Apply the Friedmann constraint after editing a, H0 or the density parameters."""
+        a = self.scale_factor_a
+        if a <= 0.0 or self.hubble_h0 <= 0.0:
+            return False
+        rate2 = self.cosmology_rate2(a, self.omega_m, self.omega_lambda)
+        if not math.isfinite(rate2) or rate2 < -1e-12:
+            return False  # No real expansion rate for these initial conditions.
+        if contracting is None:
+            contracting = self.a_dot < 0.0
+        self.omega_k = 1.0 - self.omega_m - self.omega_lambda
+        self.a_dot = (-1.0 if contracting else 1.0) * self.hubble_h0 * math.sqrt(max(0.0, rate2))
+        self._update_cosmology_outputs()
+        return True
+
+    def _update_cosmology_outputs(self) -> None:
+        a = self.scale_factor_a
+        self.hubble_h = self.a_dot / a
+        if self.hubble_h != 0.0:
+            ratio = self.hubble_h0 / self.hubble_h
+            self.decel_q = ratio * ratio * (0.5 * self.omega_m / a / a / a - self.omega_lambda)
+        else:
+            # q is undefined at the turnaround or the numerical collapse cutoff.
+            self.decel_q = 0.0
+        hubble_over_c = self.hubble_h / self.cosmology_c
+        for b in self.bodies:
+            if b.role == "galaxy":
+                b.x, b.y = a * b.comoving_x, a * b.comoving_y
+                b.vx, b.vy = self.hubble_h * b.x, self.hubble_h * b.y
+                # Legacy field used as the signed recession speed Hd/c for colour.
+                b.redshift_z = hubble_over_c * math.hypot(b.x, b.y)
+
     def _substep_cosmology_flrw(self, h: float) -> None:
         """Exact 2nd-order Friedmann acceleration equation:
            a_ddot = H0^2 * (-0.5 * Omega_m / a^2 + Omega_Lambda * a)
            Supports BOTH expanding universes (LambdaCDM, de Sitter) AND Closed Big Crunch turnaround!
         """
+        if self.cosmology_finished():
+            return
+        a0, ad0 = self.scale_factor_a, self.a_dot
         H0_2 = self.hubble_h0 * self.hubble_h0
         Om = self.omega_m
         Ol = self.omega_lambda
 
         def a_ddot(a_val: float) -> float:
-            aa = max(0.06, a_val)
-            return H0_2 * (-0.5 * Om / (aa * aa) + Ol * aa)
+            return H0_2 * (-0.5 * Om / (a_val * a_val) + Ol * a_val)
 
-        a0, ad0 = self.scale_factor_a, self.a_dot
-        if a0 <= 0.08 and ad0 < 0.0:
-            # Reached Big Crunch singularity
-            self.scale_factor_a = 0.08
-            self.a_dot = 0.0
-            self.hubble_h = 0.0
+        # Resolve rapid expansion or collapse even at the highest playback rates.
+        k1a, k1v = ad0, a_ddot(a0)
+        if max(abs(k1a) * h, abs(k1v) * h * h) > 0.05 * a0:
+            self._substep_cosmology_flrw(0.5 * h)
+            self._substep_cosmology_flrw(0.5 * h)
             return
 
-        k1a, k1v = ad0, a_ddot(a0)
         k2a, k2v = ad0 + 0.5 * h * k1v, a_ddot(a0 + 0.5 * h * k1a)
         k3a, k3v = ad0 + 0.5 * h * k2v, a_ddot(a0 + 0.5 * h * k2a)
         k4a, k4v = ad0 + h * k3v, a_ddot(a0 + h * k3a)
 
-        a_new = max(0.08, a0 + (h / 6.0) * (k1a + 2.0 * k2a + 2.0 * k3a + k4a))
-        ad_new = ad0 + (h / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
-        self.scale_factor_a = a_new
-        self.a_dot = ad_new
-        self.hubble_h = ad_new / max(1e-6, a_new)
-        # Deceleration parameter q = -a * a_ddot / a_dot^2
-        if abs(ad_new) > 1e-6:
-            self.decel_q = max(-20.0, min(20.0, -(a_new * a_ddot(a_new)) / (ad_new * ad_new)))
-        else:
-            self.decel_q = 20.0
-
-        for b in self.bodies:
-            if b.role != "galaxy":
-                continue
-            b.x = a_new * b.comoving_x
-            b.y = a_new * b.comoving_y
-            b.vx = self.hubble_h * b.x
-            b.vy = self.hubble_h * b.y
-            d = math.hypot(b.x, b.y)
-            b.redshift_z = (self.hubble_h * d) / max(1e-6, self.c)
+        self.scale_factor_a = a0 + (h / 6.0) * (k1a + 2.0 * k2a + 2.0 * k3a + k4a)
+        self.a_dot = ad0 + (h / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
+        if self.scale_factor_a <= self._MIN_SCALE and self.a_dot < 0.0:
+            # Stop at the numerical cutoff without restarting collapse on alternate steps.
+            self.scale_factor_a, self.a_dot = self._MIN_SCALE, 0.0
+        elif self.scale_factor_a >= self._MAX_SCALE:
+            self.a_dot *= self._MAX_SCALE / self.scale_factor_a
+            self.scale_factor_a = self._MAX_SCALE
 
     # ==================== TELEMETRY, HISTORY & SERIALIZATION ====================
 
@@ -1133,13 +1524,14 @@ class RelativisticWorld:
         max_beta = 0.0
         max_gamma = 1.0
 
+        mode = self.effective_physics_mode()
         for b in self.bodies:
-            if not b.alive or (b.role == "black_hole" and b.fixed):
+            if not b.alive or b.role == "galaxy" or (b.role == "black_hole" and b.fixed):
                 continue
-            if self.physics_mode == "gr_kerr" and not b.fixed:
+            if mode == "gr_kerr" and not b.fixed:
                 total_e += b.gr_energy
                 total_rest += b.rest_mass * c * c
-            elif self.physics_mode == "gr_schwarzschild" and not b.fixed and not b.newtonian_only:
+            elif mode == "gr_schwarzschild" and not b.fixed and not b.newtonian_only:
                 bh = self.get_primary_black_hole()
                 r_s = bh.r_s if bh else 1.0
                 dx = b.x - (bh.x if bh else 0.0)
@@ -1161,12 +1553,14 @@ class RelativisticWorld:
                     px, py = b.relativistic_momentum(c)
                     total_px += px
                     total_py += py
+            if b.newtonian_only:
+                continue
             beta = b.speed() / c
             max_beta = max(max_beta, beta)
             max_gamma = max(max_gamma, b.gamma)
 
         for ph in self.photons:
-            if not ph.captured and ph.compton_scatter_deg != 0.0:
+            if not ph.captured and mode == "sr_kinematics":
                 total_e += ph.energy
                 total_px += (ph.energy / c) * ph.kx
                 total_py += (ph.energy / c) * ph.ky
@@ -1201,20 +1595,41 @@ class RelativisticWorld:
         }
 
     def capture_authored_state(self) -> None:
+        """Use the edited configuration as the next experiment's initial state."""
+        if self.gw_merged and sum(b.alive and b.role == "black_hole" for b in self.bodies) != 1:
+            self.gw_merged = False
+        mode = self.effective_physics_mode()
+        for b in self.bodies:
+            b.trail = [] if b.fixed or b.role == "galaxy" else [(b.x, b.y)]
+            if mode == "sr_kinematics":
+                b.redshift_z = 0.0
+                if not b.newtonian_only and b.speed() >= self.c:
+                    scale = 0.999999 * self.c / b.speed()
+                    b.vx *= scale
+                    b.vy *= scale
+                b.gamma = 1.0 if b.newtonian_only or b.fixed else lorentz_gamma(b.vx, b.vy, self.c)
+        for ph in self.photons:
+            # In GR the ray stores an affine tangent. SR expects a unit vector.
+            if mode == "sr_kinematics" or ph.flat_reference:
+                norm = math.hypot(ph.kx, ph.ky)
+                if norm and abs(norm - 1.0) > 1e-14:
+                    ph.kx /= norm
+                    ph.ky /= norm
+                if not ph.compton_done:
+                    ph.obs_wavelength_nm = ph.wavelength_nm
+            ph.trail = [(ph.x, ph.y)]
         self.time = 0.0
-        self.gw_merged = False
-        self.gw_strain_plus = 0.0
-        self.gw_freq = 0.0
         self.history.clear()
+        self._future_bodies.clear()
+        self._body_map = {b.id: b for b in self.bodies}
         tel = self.compute_rel_telemetry()
         self.initial_energy = tel["total_e"]
-        self.authored_snapshot = copy.deepcopy(self.serialize_scene())
+        self.authored_snapshot = self.serialize_scene()
         self.record_history_frame()
 
     def restore_authored_state(self) -> None:
         if self.authored_snapshot is not None:
-            self.load_scene_data(copy.deepcopy(self.authored_snapshot))
-            self.record_history_frame()
+            self.load_scene_data(self.authored_snapshot)
 
     def record_history_frame(self) -> None:
         frame = {
@@ -1225,6 +1640,7 @@ class RelativisticWorld:
             "decel_q": self.decel_q,
             "gw_strain": self.gw_strain_plus,
             "gw_freq": self.gw_freq,
+            "gw_ecc": self.gw_eccentricity,
             "gw_merged": self.gw_merged,
             "bodies": [
                 (
@@ -1232,23 +1648,27 @@ class RelativisticWorld:
                     b.proper_time, b.gamma, b.redshift_z,
                     b.captured, b.alive, b.rest_mass, b.r_s, b.radius,
                     b.turnaround_done, b.kerr_r, b.kerr_phi, b.kerr_ur,
-                    b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed,
+                    b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed, b.color,
+                    b.trail[-1] if b.trail else None,
                 )
                 for b in self.bodies
             ],
             "photons": [
-                (ph.id, ph.x, ph.y, ph.kx, ph.ky, ph.obs_wavelength_nm, ph.captured, ph.energy, ph.compton_done)
+                (ph.id, ph.x, ph.y, ph.kx, ph.ky, ph.obs_wavelength_nm, ph.captured,
+                 ph.energy, ph.compton_done, ph.compton_scatter_deg, ph.trail[-1])
                 for ph in self.photons
             ],
         }
         self.history.append(frame)
         if len(self.history) > self.max_history_frames:
             del self.history[: len(self.history) - self.max_history_frames]
+        self.history_index = len(self.history) - 1
 
     def scrub_to_history_index(self, idx: int) -> None:
         if idx < 0 or idx >= len(self.history):
             return
         fr = self.history[idx]
+        self.history_index = idx
         self.time = fr["time"]
         self.scale_factor_a = fr["scale_a"]
         self.a_dot = fr["a_dot"]
@@ -1256,35 +1676,60 @@ class RelativisticWorld:
         self.decel_q = fr["decel_q"]
         self.gw_strain_plus = fr["gw_strain"]
         self.gw_freq = fr["gw_freq"]
+        self.gw_eccentricity = fr["gw_ecc"]
         self.gw_merged = fr["gw_merged"]
-        seen_ids: set[int] = set()
+        available = self._body_map | self._future_bodies
+        self._body_map = {sn[0]: available.pop(sn[0]) for sn in fr["bodies"]}
+        self._future_bodies = available
+        self.bodies = list(self._body_map.values())
         for sn in fr["bodies"]:
-            seen_ids.add(sn[0])
-            b = self.get_body_by_id(sn[0])
-            if b is None:
-                continue
+            b = self._body_map[sn[0]]
             (
                 _, b.x, b.y, b.vx, b.vy, b.ux, b.uy,
                 b.proper_time, b.gamma, b.redshift_z,
                 b.captured, b.alive, b.rest_mass, b.r_s, b.radius,
                 b.turnaround_done, b.kerr_r, b.kerr_phi, b.kerr_ur,
-                b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed,
+                b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed, b.color, _,
             ) = sn
-        for b in self.bodies:
-            if b.id not in seen_ids:
-                b.alive = False
         ph_map = {ph.id: ph for ph in self.photons}
         for sn in fr["photons"]:
-            ph = ph_map.get(sn[0])
-            if ph is None:
-                continue
-            _, ph.x, ph.y, ph.kx, ph.ky, ph.obs_wavelength_nm, ph.captured, ph.energy, ph.compton_done = sn
+            ph = ph_map[sn[0]]
+            (_, ph.x, ph.y, ph.kx, ph.ky, ph.obs_wavelength_nm, ph.captured,
+             ph.energy, ph.compton_done, ph.compton_scatter_deg, _) = sn
+
+        # Store only the latest point per frame, never an entire growing path.
+        # One reverse scan restores all trails without showing future positions.
+        for key, objects in (("bodies", self.bodies), ("photons", self.photons)):
+            pending = {}
+            for obj in objects:
+                obj.trail.clear()
+                if isinstance(obj, RelativisticBody) and (obj.fixed or obj.role == "galaxy"):
+                    continue
+                limit = obj.max_trail
+                if isinstance(obj, RelativisticBody):
+                    limit = min(limit, max(80, self.max_trail_length))
+                pending[obj.id] = (obj.trail, limit)
+            for i in range(idx, -1, -1):
+                if not pending:
+                    break
+                for sample in self.history[i][key]:
+                    oid, point = sample[0], sample[-1]
+                    if point is None or oid not in pending:
+                        continue
+                    trail, limit = pending[oid]
+                    if not trail or trail[-1] != point:
+                        trail.append(point)
+                        if len(trail) >= limit:
+                            del pending[oid]
+            for obj in objects:
+                obj.trail.reverse()
 
     def serialize_scene(self) -> dict[str, Any]:
         return {
             "app": "Physics Origin",
             "realm": "relativity",
             "version": 2,
+            "time": self.time,
             "physics_mode": self.physics_mode,
             "c": self.c,
             "G": self.G,
@@ -1294,7 +1739,13 @@ class RelativisticWorld:
             "electric_y": self.electric_y,
             "magnetic_bz": self.magnetic_bz,
             "gw_strength": self.gw_strength,
+            "gw_merged": self.gw_merged,
+            "gw_freq": self.gw_freq,
+            "gw_strain_plus": self.gw_strain_plus,
+            "gw_eccentricity": self.gw_eccentricity,
             "scale_factor_a": self.scale_factor_a,
+            "hubble_h": self.hubble_h,
+            "decel_q": self.decel_q,
             "a_dot": self.a_dot,
             "hubble_h0": self.hubble_h0,
             "omega_m": self.omega_m,
@@ -1308,6 +1759,7 @@ class RelativisticWorld:
 
     def load_scene_data(self, data: dict[str, Any]) -> None:
         self.clear()
+        self.time = float(data.get("time", 0.0))
         self.physics_mode = str(data.get("physics_mode", "gr_schwarzschild"))
         self.c = float(data.get("c", 1.0))
         self.G = float(data.get("G", 1.0))
@@ -1317,7 +1769,13 @@ class RelativisticWorld:
         self.electric_y = float(data.get("electric_y", 0.0))
         self.magnetic_bz = float(data.get("magnetic_bz", 0.0))
         self.gw_strength = float(data.get("gw_strength", 1.0))
+        self.gw_merged = bool(data.get("gw_merged", False))
+        self.gw_freq = float(data.get("gw_freq", 0.0))
+        self.gw_strain_plus = float(data.get("gw_strain_plus", 0.0))
+        self.gw_eccentricity = float(data.get("gw_eccentricity", 0.0))
         self.scale_factor_a = float(data.get("scale_factor_a", 0.30))
+        self.hubble_h = float(data.get("hubble_h", 0.0))
+        self.decel_q = float(data.get("decel_q", 0.0))
         self.a_dot = float(data.get("a_dot", 0.0))
         self.hubble_h0 = float(data.get("hubble_h0", 0.070))
         self.omega_m = float(data.get("omega_m", 0.30))
@@ -1329,5 +1787,12 @@ class RelativisticWorld:
             self.add_body(bd)
         for pd in data.get("photons", []):
             self.add_photon(pd)
+        if self.effective_physics_mode() == "sr_kinematics" and "time" not in data:
+            for b in self.bodies:
+                b.gamma = 1.0 if b.newtonian_only or b.fixed else lorentz_gamma(b.vx, b.vy, self.c)
+        if self.effective_physics_mode() == "cosmology_flrw" and "hubble_h" not in data:
+            self.sync_cosmology()
         tel = self.compute_rel_telemetry()
         self.initial_energy = tel["total_e"]
+        self.authored_snapshot = copy.deepcopy(data.get("initial_scene") or self.serialize_scene())
+        self.record_history_frame()

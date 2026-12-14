@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "physics-origin"
-version = "2.0.0"
+version = "2.1.0"
 description = "Physics Origin — Pure Native Classical & Relativistic Physics Simulation & 2D CAD Studio (Python + Qt 6 / PySide6 + NumPy)"
 readme = "README.md"
 license = { file = "LICENSE" }

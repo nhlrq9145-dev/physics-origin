@@ -11,6 +11,7 @@ REL_TEMPLATE_CATEGORIES: list[tuple[int, list[str]]] = [
     (
         0,
         [
+            "rel_empty",
             "schwarzschild_precession",
             "gravitational_lensing",
             "isco_black_hole",
@@ -51,6 +52,30 @@ REL_TEMPLATE_CATEGORIES: list[tuple[int, list[str]]] = [
         ],
     ),
 ]
+
+
+# ==================== 0. BLANK RELATIVITY SANDBOX ====================
+
+
+def rel_empty(world: RelativisticWorld) -> int | None:
+    """Clean Empty Relativistic Spacetime Sandbox (Auto-Adapts to SR / Schwarzschild / Kerr / 2.5PN GW / FLRW)."""
+    world.clear()
+    world.physics_mode = "auto"
+    world.c = 1.0
+    world.G = 1.0
+    world.length_unit = "r_s"
+    world.time_unit = "r_s/c"
+    world.time_scale = 4.0
+    world.substeps = 36
+    world.scale_factor_a = 0.40
+    world.hubble_h0 = 0.070
+    world.omega_m = 0.30
+    world.omega_lambda = 0.70
+    world.omega_k = 0.0
+    world.hubble_h = world.hubble_h0 * math.sqrt(world.omega_m / (0.40**3) + world.omega_lambda)
+    world.a_dot = world.hubble_h * 0.40
+    world.capture_authored_state()
+    return None
 
 
 # ==================== I. SCHWARZSCHILD GR & BLACK HOLE SPACETIME (6) ====================
@@ -97,8 +122,6 @@ def schwarzschild_precession(world: RelativisticWorld) -> int | None:
             "fixed": False,
             "x": r_p,
             "y": 0.0,
-            "vx": 0.0,
-            "vy": u_phi0,
             "ux": 0.0,
             "uy": u_phi0,
             "rest_mass": 1.0,
@@ -226,8 +249,6 @@ def isco_black_hole(world: RelativisticWorld) -> int | None:
             "y": 0.0,
             "ux": 0.0,
             "uy": u_circ(r_out),
-            "vx": 0.0,
-            "vy": u_circ(r_out),
             "rest_mass": 1.0,
             "radius": 0.24,
             "color": "#34d399",
@@ -244,8 +265,6 @@ def isco_black_hole(world: RelativisticWorld) -> int | None:
             "y": r_isco,
             "ux": -u_circ(r_isco),
             "uy": 0.0,
-            "vx": -u_circ(r_isco),
-            "vy": 0.0,
             "rest_mass": 1.0,
             "radius": 0.24,
             "color": "#f5a623",
@@ -263,8 +282,6 @@ def isco_black_hole(world: RelativisticWorld) -> int | None:
             "y": 0.0,
             "ux": 0.0,
             "uy": -u_in,
-            "vx": 0.0,
-            "vy": -u_in,
             "rest_mass": 1.0,
             "radius": 0.22,
             "color": "#fb7185",
@@ -496,8 +513,6 @@ def tidal_spaghettification(world: RelativisticWorld) -> int | None:
             "fixed": False,
             "x": cx,
             "y": cy,
-            "vx": u_x0,
-            "vy": u_y0,
             "ux": u_x0,
             "uy": u_y0,
             "rest_mass": 1.0,
@@ -521,8 +536,6 @@ def tidal_spaghettification(world: RelativisticWorld) -> int | None:
                 "fixed": False,
                 "x": fx,
                 "y": fy,
-                "vx": u_x0,
-                "vy": u_y0,
                 "ux": u_x0,
                 "uy": u_y0,
                 "rest_mass": 0.1,
@@ -762,8 +775,6 @@ def black_hole_slingshot_zoom_whirl(world: RelativisticWorld) -> int | None:
             "fixed": False,
             "x": r_a,
             "y": 0.0,
-            "vx": 0.0,
-            "vy": u_phi0,
             "ux": 0.0,
             "uy": u_phi0,
             "rest_mass": 1.0,
@@ -822,8 +833,8 @@ def binary_inspiral_gw(world: RelativisticWorld) -> int | None:
             "vx": 0.0,
             "vy": 0.5 * v_rel,
             "rest_mass": m1,
-            "r_s": 0.9,
-            "radius": 0.9,
+            "r_s": 1.0,
+            "radius": 1.0,
             "color": "#f5a623",
             "max_trail": 900,
         }
@@ -839,8 +850,8 @@ def binary_inspiral_gw(world: RelativisticWorld) -> int | None:
             "vx": 0.0,
             "vy": -0.5 * v_rel,
             "rest_mass": m2,
-            "r_s": 0.9,
-            "radius": 0.9,
+            "r_s": 1.0,
+            "radius": 1.0,
             "color": "#a855f7",
             "max_trail": 900,
         }
@@ -878,8 +889,8 @@ def eccentric_gw_circularization(world: RelativisticWorld) -> int | None:
             "vx": 0.0,
             "vy": 0.5 * v_rel,
             "rest_mass": m1,
-            "r_s": 0.85,
-            "radius": 0.85,
+            "r_s": 1.0,
+            "radius": 1.0,
             "color": "#f5a623",
             "max_trail": 1400,
         }
@@ -895,8 +906,8 @@ def eccentric_gw_circularization(world: RelativisticWorld) -> int | None:
             "vx": 0.0,
             "vy": -0.5 * v_rel,
             "rest_mass": m2,
-            "r_s": 0.85,
-            "radius": 0.85,
+            "r_s": 1.0,
+            "radius": 1.0,
             "color": "#38d9f5",
             "max_trail": 1400,
         }
@@ -923,7 +934,7 @@ def twin_paradox_dilation(world: RelativisticWorld) -> int | None:
     world.substeps = 24
 
     beta = math.sqrt(3.0) * 0.5
-    dist_star = 8.660254
+    dist_star = 10.0 * beta
 
     world.add_body(
         {
@@ -1078,7 +1089,7 @@ def velocity_addition_beaming(world: RelativisticWorld) -> int | None:
         cos_th = (cp + beta_b) / denom
         sin_th = sp / (gamma_b * denom)
         doppler = gamma_b * denom  # freq_lab / freq_ship = gamma*(1 + beta*cos(th'))
-        wl = max(390.0, min(700.0, 540.0 / doppler))
+        wl = 540.0 / doppler
         col = "#60a5fa" if doppler > 1.25 else ("#fde047" if doppler > 0.85 else "#fb7185")
         world.add_photon(
             {
@@ -1087,6 +1098,7 @@ def velocity_addition_beaming(world: RelativisticWorld) -> int | None:
                 "y": -3.8,
                 "kx": cos_th,
                 "ky": sin_th,
+                "energy": doppler,
                 "wavelength_nm": wl,
                 "color": col,
                 "max_trail": 700,
@@ -1533,15 +1545,13 @@ def _populate_flrw_galaxies(world: RelativisticWorld) -> int:
                     "fixed": False,
                     "x": x,
                     "y": y,
-                    "vx": world.hubble_h * x,
-                    "vy": world.hubble_h * y,
                     "comoving_x": cx,
                     "comoving_y": cy,
-                    "redshift_z": world.hubble_h * math.hypot(x, y) / world.c,
                     "radius": 0.24,
                     "color": col,
                 }
             )
+    world.sync_cosmology(contracting=False)
     return mw.id
 
 
@@ -1556,15 +1566,8 @@ def friedmann_cosmology(world: RelativisticWorld) -> int | None:
     world.hubble_h0 = 0.070
     world.omega_m = 0.30
     world.omega_lambda = 0.70
-    world.omega_k = 0.0
     world.time_scale = 2.0
     world.substeps = 20
-
-    a0 = world.scale_factor_a
-    world.hubble_h = world.hubble_h0 * math.sqrt(world.omega_m / (a0**3) + world.omega_lambda)
-    world.a_dot = world.hubble_h * a0
-    om_t = world.omega_m / (a0**3)
-    world.decel_q = (0.5 * om_t - world.omega_lambda) / (om_t + world.omega_lambda)
 
     mw_id = _populate_flrw_galaxies(world)
     world.capture_authored_state()
@@ -1582,15 +1585,8 @@ def cosmology_big_crunch(world: RelativisticWorld) -> int | None:
     world.hubble_h0 = 0.140
     world.omega_m = 2.40
     world.omega_lambda = 0.0
-    world.omega_k = 1.0 - world.omega_m - world.omega_lambda  # -1.40 (closed k=+1!)
     world.time_scale = 3.0
     world.substeps = 24
-
-    a0 = world.scale_factor_a
-    e2 = world.omega_m / (a0**3) + world.omega_lambda + world.omega_k / (a0**2)
-    world.hubble_h = world.hubble_h0 * math.sqrt(max(1e-6, e2))
-    world.a_dot = world.hubble_h * a0
-    world.decel_q = (0.5 * world.omega_m / (a0**3)) / max(1e-6, e2)
 
     mw_id = _populate_flrw_galaxies(world)
     world.capture_authored_state()
@@ -1608,14 +1604,8 @@ def cosmic_inflation_desitter(world: RelativisticWorld) -> int | None:
     world.hubble_h0 = 0.160
     world.omega_m = 0.0
     world.omega_lambda = 1.0
-    world.omega_k = 0.0
     world.time_scale = 1.8
     world.substeps = 24
-
-    a0 = world.scale_factor_a
-    world.hubble_h = world.hubble_h0
-    world.a_dot = world.hubble_h * a0
-    world.decel_q = -1.0
 
     mw_id = _populate_flrw_galaxies(world)
     world.capture_authored_state()
@@ -1623,6 +1613,7 @@ def cosmic_inflation_desitter(world: RelativisticWorld) -> int | None:
 
 
 REL_TEMPLATES: dict[str, Callable[[RelativisticWorld], int | None]] = {
+    "rel_empty": rel_empty,
     "schwarzschild_precession": schwarzschild_precession,
     "gravitational_lensing": gravitational_lensing,
     "isco_black_hole": isco_black_hole,
