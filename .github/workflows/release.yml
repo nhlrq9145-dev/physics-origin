@@ -1,4 +1,4 @@
-name: Build & Release Windows Desktop App
+name: Build & Release Native Physics Origin
 
 on:
   push:
@@ -16,34 +16,43 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
         with:
-          node-version: "22"
-          cache: "npm"
+          python-version: "3.13"
+          cache: "pip"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install native dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Run headless smoke verification
-        run: npx electron . --smoke-test
+      - name: Verify 48 classical + 22 relativistic (70 total) analytical formulas & i18n
+        run: |
+          python tests/audit_all_48_models.py
+          python tests/audit_relativity.py
+          python tests/verify_physics.py
 
-      - name: Build Windows Installer (Setup.exe) & Portable (.exe)
-        run: npm run dist:win
+      - name: Build standalone Physics Origin.exe
+        run: python build_win.py
 
-      - name: Upload build artifacts
+      - name: Smoke-test compiled Physics Origin.exe (Classical & Relativity)
+        shell: pwsh
+        run: |
+          $p1 = Start-Process -FilePath "dist\Physics Origin.exe" -ArgumentList @("--smoke-test","--realm","classical","--lang","en-US","--template","velocity_selector","--steps","30") -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { exit $p1.ExitCode }
+          $p2 = Start-Process -FilePath "dist\Physics Origin.exe" -ArgumentList @("--smoke-test","--realm","relativity","--lang","en-US","--template","kerr_frame_dragging","--steps","30") -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { exit $p2.ExitCode }
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Physics-Origin-Windows
-          path: |
-            release/*.exe
-            release/*.blockmap
+          name: Physics-Origin-Windows-Native
+          path: dist/Physics Origin.exe
 
-      - name: Publish to GitHub Releases (on version tag push)
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            release/Physics-Origin-*-Setup.exe
-            release/Physics-Origin-*-Portable.exe
+          files: dist/Physics Origin.exe
           generate_release_notes: true

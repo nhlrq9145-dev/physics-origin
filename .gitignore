@@ -1,17 +1,24 @@
-# Dependencies & Build Outputs
-node_modules/
-release/
-dist/
-out/
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
 
-# Local Windows Shortcuts & OS Metadata
-*.lnk
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+
+# Archived legacy Electron backup (local only, excluded from Git)
+legacy-electron/
+
+# OS & editor files
 .DS_Store
 Thumbs.db
-desktop.ini
-
-# Logs & Temporary Files
-*.log
-npm-debug.log*
 .vscode/
 .idea/
+*.log
