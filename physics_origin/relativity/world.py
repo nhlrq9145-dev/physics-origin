@@ -52,13 +52,15 @@ class RelativisticBody:
         "y",
         "vx",
         "vy",
-        "ux",  # 4-velocity spatial part u^x = dx/d_tau (GR geodesics)
+        "ux",  # 4-velocity spatial part u^x = dx/d_tau (SR momentum per mass, GR geodesics)
         "uy",  # 4-velocity spatial part u^y = dy/d_tau
         "rest_mass",
         "r_s",  # Schwarzschild radius 2M (for black holes)
         "spin_a",  # Kerr dimensionless spin a* in (-1, 1); actual a = spin_a * M
         "radius",
         "charge",
+        "force_x",  # constant applied force in the lab (SR) or local ZAMO frame (GR)
+        "force_y",
         "proper_accel",
         "proper_accel_dir",
         "spring_k",  # Relativistic Hookean spring stiffness toward (spring_ax, spring_ay)
@@ -110,6 +112,8 @@ class RelativisticBody:
         self.spin_a: float = max(-0.998, min(0.998, float(o.get("spin_a", 0.0))))
         self.radius: float = max(0.05, float(o.get("radius", self.r_s if self.r_s > 0 else 0.25)))
         self.charge: float = float(o.get("charge", 0.0))
+        self.force_x: float = float(o.get("force_x", 0.0))
+        self.force_y: float = float(o.get("force_y", 0.0))
         self.proper_accel: float = float(o.get("proper_accel", 0.0))
         pad = o.get("proper_accel_dir", (1.0, 0.0))
         p_len = math.hypot(pad[0], pad[1]) or 1.0
@@ -148,17 +152,62 @@ class RelativisticBody:
     def speed(self) -> float:
         return math.hypot(self.vx, self.vy)
 
+    def can_apply_force(self) -> bool:
+        """Only live, freely moving massive probes accept external forces."""
+        return (
+            self.alive and not self.fixed and not self.captured and not self.decayed
+            and self.role not in ("black_hole", "galaxy")
+        )
+
+    def applied_force_per_mass(self) -> tuple[float, float] | None:
+        """Sum the explicit force and the legacy constant thrust per unit mass."""
+        if not (self.force_x or self.force_y or self.proper_accel) or not self.can_apply_force():
+            return None
+        return (
+            self.force_x / self.rest_mass + self.proper_accel * self.proper_accel_dir[0],
+            self.force_y / self.rest_mass + self.proper_accel * self.proper_accel_dir[1],
+        )
+
+    @staticmethod
+    def _sr_screen_velocity(ux: float, uy: float, gamma: float, c: float) -> tuple[float, float]:
+        vx, vy = ux / gamma, uy / gamma
+        # For γ ≳ 10⁸ the exact velocity may round to c. Keep only the
+        # displayed velocity inside the light cone, preserving p/m and γ.
+        if gamma > 1e7 and math.hypot(vx, vy) >= c:
+            scale = (c - 2.0 * math.ulp(c)) / math.hypot(vx, vy)
+            vx, vy = vx * scale, vy * scale
+        return vx, vy
+
+    def _sr_state(self, c: float) -> tuple[float, float, float]:
+        """Return (p_x/m, p_y/m, γ), accepting edited velocities and old scene files."""
+        if self.newtonian_only:
+            return self.vx, self.vy, 1.0
+        # Older files may contain GR quantities or stale u after an edit.
+        # Use stored SR momentum only if it generates the current v and γ.
+        g = math.hypot(1.0, self.ux / c, self.uy / c)
+        if g == self.gamma and self._sr_screen_velocity(self.ux, self.uy, g, c) == (self.vx, self.vy):
+            return self.ux, self.uy, g
+        g = lorentz_gamma(self.vx, self.vy, c)
+        return g * self.vx, g * self.vy, g
+
+    def _set_sr_momentum_per_mass(self, ux: float, uy: float, c: float) -> None:
+        self.ux, self.uy = ux, uy
+        if self.newtonian_only:
+            self.gamma = 1.0
+            self.vx, self.vy = ux, uy
+            return
+        self.gamma = math.hypot(1.0, ux / c, uy / c)
+        self.vx, self.vy = self._sr_screen_velocity(ux, uy, self.gamma, c)
+
     def relativistic_energy(self, c: float = 1.0) -> float:
         if self.newtonian_only:
             return self.rest_mass * c * c + 0.5 * self.rest_mass * (self.vx * self.vx + self.vy * self.vy)
-        g = lorentz_gamma(self.vx, self.vy, c)
+        _, _, g = self._sr_state(c)
         return g * self.rest_mass * c * c
 
     def relativistic_momentum(self, c: float = 1.0) -> tuple[float, float]:
-        if self.newtonian_only:
-            return (self.rest_mass * self.vx, self.rest_mass * self.vy)
-        g = lorentz_gamma(self.vx, self.vy, c)
-        return (g * self.rest_mass * self.vx, g * self.rest_mass * self.vy)
+        ux, uy, _ = self._sr_state(c)
+        return self.rest_mass * ux, self.rest_mass * uy
 
     def serialize(self) -> dict[str, Any]:
         return {
@@ -177,6 +226,8 @@ class RelativisticBody:
             "spin_a": self.spin_a,
             "radius": self.radius,
             "charge": self.charge,
+            "force_x": self.force_x,
+            "force_y": self.force_y,
             "proper_accel": self.proper_accel,
             "proper_accel_dir": list(self.proper_accel_dir),
             "spring_k": self.spring_k,
@@ -250,7 +301,9 @@ class RelativisticPhoton:
             kx, ky, km = 1.0, 0.0, 1.0
         self.kx: float = kx / km
         self.ky: float = ky / km
-        self.energy: float = max(1e-4, float(o.get("energy", 1.0)))
+        # A scattered ray may carry far less energy than the editor's input minimum.
+        energy = float(o.get("energy", 1.0))
+        self.energy = energy if energy > 0.0 else 1e-4
         self.b_impact: float = float(o.get("b_impact", abs(self.x * self.ky - self.y * self.kx)))
         self.emit_r: float = float(o.get("emit_r", math.hypot(self.x, self.y)))
         self.wavelength_nm: float = float(o.get("wavelength_nm", 450.0))
@@ -652,7 +705,7 @@ class RelativisticWorld:
                     return "static_limit"
                 if b.newtonian_only and mode == "gr_kerr":
                     return "kerr_newton"
-                if b.spring_k or b.proper_accel or b.decay_tau0 or b.collision_mode != "none" or b.turnaround_dist:
+                if not b.fixed and (b.spring_k or b.decay_tau0 or b.collision_mode != "none" or b.turnaround_dist):
                     return "sr_only"
         elif mode == "sr_kinematics" and holes:
             return "no_bh"
@@ -715,6 +768,23 @@ class RelativisticWorld:
 
     # ---------- 1. Exact Schwarzschild GR Geodesics + Shapiro Coordinate Delay ----------
 
+    @staticmethod
+    def _schwarzschild_kick(
+        ux: float, uy: float, x: float, y: float, r: float, r_s: float,
+        force_per_mass: tuple[float, float], dt: float,
+    ) -> tuple[float, float]:
+        """Apply a local momentum impulse to the spatial four-velocity."""
+        ax, ay = force_per_mass
+        if r_s == 0.0:  # Newtonian comparison particle
+            return ux + ax * dt, uy + ay * dt
+        # The static observer measures dt_local = lapse * dt. Only the
+        # radial component needs a further lapse to convert to dr/dτ.
+        lapse = math.sqrt(1.0 - r_s / r)
+        radial_adjustment = (lapse - 1.0) * (x * ax + y * ay) / (r * r)
+        ux += lapse * dt * (ax + x * radial_adjustment)
+        uy += lapse * dt * (ay + y * radial_adjustment)
+        return ux, uy
+
     def _substep_gr_schwarzschild(self, h: float) -> None:
         bh = self.get_primary_black_hole()
         if bh is None:
@@ -730,7 +800,7 @@ class RelativisticWorld:
                     b.x += b.kx * c * h
                     b.y += b.ky * c * h
                     continue
-            elif b.role == "black_hole" or not b.alive:
+            elif b.role == "black_hole" or not b.alive or b.decayed:
                 continue
             x, y = b.x - bh.x, b.y - bh.y
             r = math.hypot(x, y)
@@ -750,7 +820,14 @@ class RelativisticWorld:
             else:
                 ux, uy = b.ux, b.uy
 
-            # L and E are constant along a step. Integrate proper/affine time
+            # Symmetric local half-kicks around the free geodesic step.
+            # With no applied force the original RK4 path is unchanged.
+            drive = None if photon else b.applied_force_per_mass()
+            half = 0.5 * h
+            if drive:
+                ux, uy = self._schwarzschild_kick(ux, uy, x, y, r, 0.0 if newton else r_s, drive, half)
+
+            # L and E are constant between kicks. Integrate proper/affine time
             # as a fifth RK4 component: dτ/dt changes at every intermediate r.
             GM = 0.0 if photon else 0.5 * r_s * c * c
             if newton:
@@ -770,7 +847,6 @@ class RelativisticWorld:
                 acc = -(GM + correction / (rr * rr)) * scale / (rr * rr * rr)
                 return scale * u, scale * v, acc * px, acc * py, scale
 
-            half = 0.5 * h
             k1 = rates(x, y, ux, uy)
             k2 = rates(x + half * k1[0], y + half * k1[1], ux + half * k1[2], uy + half * k1[3])
             k3 = rates(x + half * k2[0], y + half * k2[1], ux + half * k2[2], uy + half * k2[3])
@@ -789,6 +865,10 @@ class RelativisticWorld:
                     b.obs_wavelength_nm = b.wavelength_nm * math.sqrt((1.0 - r_s / r_new) / f_emit)
             else:
                 b.proper_time += (h / 6.0) * (k1[4] + 2.0 * k2[4] + 2.0 * k3[4] + k4[4])
+                if drive and not b.captured:
+                    ux, uy = self._schwarzschild_kick(
+                        ux, uy, b.x - bh.x, b.y - bh.y, r_new, 0.0 if newton else r_s, drive, half
+                    )
                 if newton:
                     b.vx, b.vy = ux, uy
                     b.gamma = 1.0
@@ -799,6 +879,23 @@ class RelativisticWorld:
                     self._schwarzschild_velocity(b, bh)
 
     # ---------- 2. Exact Kerr Equatorial Spinning Black Hole Metric (Frame Dragging & Penrose Process) ----------
+
+    def _kerr_kick(
+        self, b: RelativisticBody, M: float, a: float,
+        force_per_mass: tuple[float, float], dt: float,
+    ) -> None:
+        """Apply local thrust, then reconstruct E and L on the timelike mass shell."""
+        lapse, omega, radial, azimuthal = self._kerr_frame(b.kerr_r, M, a)
+        cp, sp = math.cos(b.kerr_phi), math.sin(b.kerr_phi)
+        ax, ay = force_per_mass
+        # Resolve canvas axes in the orthonormal ZAMO frame. Momenta below
+        # are in units of m*c; the local clock advances by lapse * dt.
+        scale = lapse * dt / self.c
+        pr = radial * b.kerr_ur + scale * (cp * ax + sp * ay)
+        pt = b.gr_ang_mom / (b.rest_mass * azimuthal) + scale * (cp * ay - sp * ax)
+        b.kerr_ur = pr / radial
+        b.gr_ang_mom = b.rest_mass * azimuthal * pt
+        b.gr_energy = lapse * b.rest_mass * math.hypot(1.0, pr, pt) + omega * b.gr_ang_mom
 
     def _substep_gr_kerr(self, h: float) -> None:
         """Exact Boyer-Lindquist Equatorial Kerr Geodesics (M = r_s/2, a = spin_a * M):
@@ -829,7 +926,7 @@ class RelativisticWorld:
                     b.x += dt * b.kx
                     b.y += dt * b.ky
                     continue
-            elif b.role == "black_hole" or not b.alive:
+            elif b.role == "black_hole" or not b.alive or b.decayed:
                 continue
             dx, dy = b.x - bx, b.y - by
             r0 = math.hypot(dx, dy)
@@ -841,6 +938,10 @@ class RelativisticWorld:
                 if not photon:
                     b.vx = b.vy = b.ux = b.uy = b.kerr_ur = 0.0
                 continue
+
+            drive = None if photon else b.applied_force_per_mass()
+            if drive:
+                self._kerr_kick(b, M, a, drive, 0.5 * h)
 
             if photon:
                 # Spatial affine tangent relative to the azimuthal shift:
@@ -896,6 +997,8 @@ class RelativisticWorld:
             if b.captured:
                 b.vx = b.vy = b.ux = b.uy = b.kerr_ur = 0.0
                 continue
+            if drive:
+                self._kerr_kick(b, M, a, drive, 0.5 * h)
             self._kerr_velocity(b, M, a)
 
             # Penrose Ergosphere Split Trigger (r_+ < r < 2M = r_ergo):
@@ -1150,13 +1253,13 @@ class RelativisticWorld:
 
             # All motion branches age in proper time, including accelerated
             # particles. Locate a decay within the step instead of overshooting.
-            before = (b.x, b.y, b.vx, b.vy, b.proper_time, b.turnaround_done)
+            before = (b.x, b.y, b.vx, b.vy, b.ux, b.uy, b.gamma, b.proper_time, b.turnaround_done)
             self._advance_sr_body(b, h)
             if b.proper_time >= b.decay_tau0:
                 lo, hi = 0.0, h
                 for _ in range(36):
                     mid = (lo + hi) * 0.5
-                    b.x, b.y, b.vx, b.vy, b.proper_time, b.turnaround_done = before
+                    b.x, b.y, b.vx, b.vy, b.ux, b.uy, b.gamma, b.proper_time, b.turnaround_done = before
                     self._advance_sr_body(b, mid)
                     if b.proper_time < b.decay_tau0:
                         lo = mid
@@ -1164,8 +1267,7 @@ class RelativisticWorld:
                         hi = mid
                 b.proper_time = b.decay_tau0
                 b.decayed = True
-                b.gamma = 1.0
-                b.vx = b.vy = 0.0
+                b._set_sr_momentum_per_mass(0.0, 0.0, c)
                 b.color = "#64748b"
 
         # Propagate SR Photons (for Beaming & Exact Compton Photon-Electron Scattering!)
@@ -1218,10 +1320,11 @@ class RelativisticWorld:
         """Advance from the current velocity, including all applied forces."""
         c = self.c
         qm = b.charge / b.rest_mass
-        ax = qm * self.electric_x + b.proper_accel * b.proper_accel_dir[0]
-        ay = qm * self.electric_y + b.proper_accel * b.proper_accel_dir[1]
+        ax, ay = b.applied_force_per_mass() or (0.0, 0.0)
+        ax += qm * self.electric_x
+        ay += qm * self.electric_y
         bz = qm * self.magnetic_bz
-        g0 = 1.0 if b.newtonian_only else lorentz_gamma(b.vx, b.vy, c)
+        ux, uy, g0 = b._sr_state(c)
 
         if bz != 0.0:
             # Centered Boris push in u = gamma*v. Evaluate forces at the
@@ -1229,7 +1332,6 @@ class RelativisticWorld:
             k = b.spring_k / b.rest_mass
             steps = max(1, math.ceil(h * math.sqrt(k) / 0.2))
             half = 0.5 * h / steps
-            ux, uy = g0 * b.vx, g0 * b.vy
             for _ in range(steps):
                 b.x += half * b.vx
                 b.y += half * b.vy
@@ -1241,35 +1343,37 @@ class RelativisticWorld:
                 t = half * bz / gm
                 s = 2.0 * t / (1.0 + t * t)
                 ux, uy = ux + s * (uy - ux * t) + hx, uy - s * (ux + uy * t) + hy
-                b.gamma = 1.0 if b.newtonian_only else math.hypot(1.0, ux / c, uy / c)
-                b.vx, b.vy = ux / b.gamma, uy / b.gamma
+                b._set_sr_momentum_per_mass(ux, uy, c)
                 b.x += half * b.vx
                 b.y += half * b.vy
                 b.proper_time += 2.0 * half / gm
         elif b.spring_k > 0.0:
-            self._advance_sr_spring(b, h, ax, ay, g0)
+            self._advance_sr_spring(b, h, ax, ay, ux, uy)
         elif ax != 0.0 or ay != 0.0:
             # Uniform force: the component of u normal to the force is constant.
             # Integrate both x and tau analytically along the hyperbola.
             a = math.hypot(ax, ay)
             nx, ny = ax / a, ay / a
-            u0 = g0 * (b.vx * nx + b.vy * ny)
-            ut = g0 * (-b.vx * ny + b.vy * nx)
+            u0 = ux * nx + uy * ny
+            ut = -ux * ny + uy * nx
             u1 = u0 + a * h
-            g1 = 1.0 if b.newtonian_only else math.hypot(1.0, u1 / c, ut / c)
+            b._set_sr_momentum_per_mass(ux + ax * h, uy + ay * h, c)
+            g1 = b.gamma
             if b.newtonian_only:
                 dtau = h
+            elif a * h > 0.95 * c * (g0 + g1):
+                # Reversing a large momentum can round the atanh argument to one.
+                transverse = math.hypot(c, ut)
+                dtau = (c / a) * (math.asinh(u1 / transverse) - math.asinh(u0 / transverse))
             else:
                 # tanh((rapidity_1 - rapidity_0)/2) = (u1-u0)/(c*(g1+g0)).
                 dtau = (2.0 * c / a) * math.atanh(a * h / (c * (g0 + g1)))
             ds = h * (u0 + u1) / (g0 + g1)
             b.x += nx * ds - ny * ut * dtau
             b.y += ny * ds + nx * ut * dtau
-            b.vx, b.vy = (nx * u1 - ny * ut) / g1, (ny * u1 + nx * ut) / g1
-            b.gamma = g1
             b.proper_time += dtau
         else:
-            b.gamma = g0
+            b.ux, b.uy, b.gamma = ux, uy, g0
             if b.turnaround_dist > 0.0 and b.speed() > 0.0:
                 self._advance_twin_trip(b, h)
             else:
@@ -1294,6 +1398,7 @@ class RelativisticWorld:
             h -= dt
             b.turnaround_done = True
             b.vx, b.vy = -b.vx, -b.vy
+            b.ux, b.uy = -b.ux, -b.uy
             distance = math.hypot(b.x - ox, b.y - oy)
         inbound = distance / speed
         dt = min(h, inbound)
@@ -1303,18 +1408,17 @@ class RelativisticWorld:
             b.y += b.vy * dt
         else:
             b.x, b.y = ox, oy
-            b.vx = b.vy = 0.0
+            b.vx = b.vy = b.ux = b.uy = 0.0
             b.gamma = 1.0
             b.proper_time += h - dt
 
-    def _advance_sr_spring(self, b: RelativisticBody, h: float, ax: float, ay: float, g0: float) -> None:
+    def _advance_sr_spring(self, b: RelativisticBody, h: float, ax: float, ay: float, ux: float, uy: float) -> None:
         """Integrate (x, y, gamma*vx, gamma*vy, tau) together with RK4."""
         c = self.c
         k = b.spring_k / b.rest_mass
         # Avoid an unstable explicit step for stiff/light springs at fast playback.
         steps = max(1, math.ceil(h * math.sqrt(k) / 0.2))
         dt = h / steps
-        ux, uy = g0 * b.vx, g0 * b.vy
 
         def rhs(x: float, y: float, u: float, v: float) -> tuple[float, float, float, float, float]:
             inv_g = 1.0 if b.newtonian_only else 1.0 / math.hypot(1.0, u / c, v / c)
@@ -1335,8 +1439,7 @@ class RelativisticWorld:
             ux += du
             uy += dv
             b.proper_time += dtau
-        b.gamma = 1.0 if b.newtonian_only else math.hypot(1.0, ux / c, uy / c)
-        b.vx, b.vy = ux / b.gamma, uy / b.gamma
+        b._set_sr_momentum_per_mass(ux, uy, c)
 
     def _resolve_compton_scattering(self, ph: RelativisticPhoton, el: RelativisticBody) -> None:
         """Solve the electron mass shell for the specified lab scattering angle."""
@@ -1351,9 +1454,19 @@ class RelativisticWorld:
         # Retain the incident electron momentum for moving or previously hit targets.
         Ee = el.relativistic_energy(c)
         px, py = el.relativistic_momentum(c)
-        in_proj = px * ph.kx + py * ph.ky
-        out_proj = px * math.cos(out_ang) + py * math.sin(out_ang)
-        Eg_p = Eg * (Ee - c * in_proj) / (Ee - c * out_proj + Eg * (1.0 - math.cos(th)))
+
+        def energy_gap(kx: float, ky: float) -> float:
+            # For an electron almost co-moving with the ray, E - c p_parallel
+            # loses precision or vanishes. Rationalize using its mass shell.
+            projection = c * (px * kx + py * ky)
+            if projection > Ee * 0.5:
+                transverse = c * (px * ky - py * kx)
+                return ((me * c2)**2 + transverse**2) / (Ee + projection)
+            return Ee - projection
+
+        incoming = energy_gap(ph.kx, ph.ky)
+        outgoing = energy_gap(math.cos(out_ang), math.sin(out_ang))
+        Eg_p = Eg * incoming / (outgoing + 2 * Eg * math.sin(0.5 * th)**2)
         pg_x, pg_y = (Eg / c) * ph.kx, (Eg / c) * ph.ky
         ph.kx, ph.ky = math.cos(out_ang), math.sin(out_ang)
         pg_px, pg_py = (Eg_p / c) * ph.kx, (Eg_p / c) * ph.ky
@@ -1366,10 +1479,7 @@ class RelativisticWorld:
         # Exact recoil electron 4-momentum
         pe_x = px + pg_x - pg_px
         pe_y = py + pg_y - pg_py
-        Ee_p = Ee + (Eg - Eg_p)
-        el.vx = (pe_x * c2) / Ee_p
-        el.vy = (pe_y * c2) / Ee_p
-        el.gamma = Ee_p / (me * c2)
+        el._set_sr_momentum_per_mass(pe_x / me, pe_y / me, c)
 
     def _resolve_sr_inelastic(self, a: RelativisticBody, b: RelativisticBody) -> None:
         c = self.c
@@ -1381,16 +1491,17 @@ class RelativisticWorld:
         pxt, pyt = pax + pbx, pay + pby
         M_rest = math.sqrt(max(1e-9, (Et * Et) / (c2 * c2) - (pxt * pxt + pyt * pyt) / c2))
         a.rest_mass = M_rest
-        a.vx, a.vy = (pxt * c2) / Et, (pyt * c2) / Et
+        a._set_sr_momentum_per_mass(pxt / M_rest, pyt / M_rest, c)
         a.x, a.y = (Ea * a.x + Eb * b.x) / Et, (Ea * a.y + Eb * b.y) / Et
         a.radius = max(a.radius, b.radius) * 1.28
-        a.gamma = lorentz_gamma(a.vx, a.vy, c)
+        # Both applied forces remain attached to the merged body.
+        a.force_x += b.force_x
+        a.force_y += b.force_y
         a.color = "#f5a623"
         b.alive = False
 
     def _resolve_sr_elastic(self, a: RelativisticBody, b: RelativisticBody, nx: float, ny: float) -> None:
         c = self.c
-        c2 = c * c
         Ea, Eb = a.relativistic_energy(c), b.relativistic_energy(c)
         pax, pay = a.relativistic_momentum(c)
         pbx, pby = b.relativistic_momentum(c)
@@ -1414,12 +1525,10 @@ class RelativisticWorld:
             return
         pax_n = pax_cm - 2.0 * p_dot_n * nx
         pay_n = pay_cm - 2.0 * p_dot_n * ny
-        Ea_f, pax_f, pay_f = boost(Ea_cm, pax_n, pay_n, -bx_cm, -by_cm, g_cm)
-        Eb_f, pbx_f, pby_f = boost(Eb_cm, -pax_n, -pay_n, -bx_cm, -by_cm, g_cm)
-        a.vx, a.vy = (pax_f * c2) / Ea_f, (pay_f * c2) / Ea_f
-        b.vx, b.vy = (pbx_f * c2) / Eb_f, (pby_f * c2) / Eb_f
-        a.gamma = lorentz_gamma(a.vx, a.vy, c)
-        b.gamma = lorentz_gamma(b.vx, b.vy, c)
+        _, pax_f, pay_f = boost(Ea_cm, pax_n, pay_n, -bx_cm, -by_cm, g_cm)
+        _, pbx_f, pby_f = boost(Eb_cm, -pax_n, -pay_n, -bx_cm, -by_cm, g_cm)
+        a._set_sr_momentum_per_mass(pax_f / a.rest_mass, pay_f / a.rest_mass, c)
+        b._set_sr_momentum_per_mass(pbx_f / b.rest_mass, pby_f / b.rest_mass, c)
 
     # ---------- 5. Exact 2nd-Order Curved FLRW Friedmann Cosmology (LambdaCDM / Big Crunch / de Sitter) ----------
 
@@ -1607,7 +1716,7 @@ class RelativisticWorld:
                     scale = 0.999999 * self.c / b.speed()
                     b.vx *= scale
                     b.vy *= scale
-                b.gamma = 1.0 if b.newtonian_only or b.fixed else lorentz_gamma(b.vx, b.vy, self.c)
+                b.ux, b.uy, b.gamma = (0.0, 0.0, 1.0) if b.fixed else b._sr_state(self.c)
         for ph in self.photons:
             # In GR the ray stores an affine tangent. SR expects a unit vector.
             if mode == "sr_kinematics" or ph.flat_reference:
@@ -1649,6 +1758,7 @@ class RelativisticWorld:
                     b.captured, b.alive, b.rest_mass, b.r_s, b.radius,
                     b.turnaround_done, b.kerr_r, b.kerr_phi, b.kerr_ur,
                     b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed, b.color,
+                    b.force_x, b.force_y,
                     b.trail[-1] if b.trail else None,
                 )
                 for b in self.bodies
@@ -1689,7 +1799,8 @@ class RelativisticWorld:
                 b.proper_time, b.gamma, b.redshift_z,
                 b.captured, b.alive, b.rest_mass, b.r_s, b.radius,
                 b.turnaround_done, b.kerr_r, b.kerr_phi, b.kerr_ur,
-                b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed, b.color, _,
+                b.gr_energy, b.gr_ang_mom, b.penrose_done, b.decayed, b.color,
+                b.force_x, b.force_y, _,
             ) = sn
         ph_map = {ph.id: ph for ph in self.photons}
         for sn in fr["photons"]:

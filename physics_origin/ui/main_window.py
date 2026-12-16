@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMenu,
     QMessageBox,
     QPushButton,
     QSlider,
@@ -68,6 +67,9 @@ SHELF_TOOLS: list[tuple[str, str, str, str]] = [
 
 REL_SHELF_TOOLS: list[tuple[str, str, str, str]] = [
     ("select", "观测", "Select", "V"),
+    ("rel_clock", "原子钟", "Clock", "K"),
+    ("rel_velocity", "速度", "Speed", "I"),
+    ("rel_force", "外力", "Force", "F"),
     ("rel_bh", "黑洞", "BHole", "B"),
     ("rel_kerr_bh", "克尔", "Kerr", "R"),
     ("rel_star", "星体", "Star", "M"),
@@ -78,7 +80,6 @@ REL_SHELF_TOOLS: list[tuple[str, str, str, str]] = [
     ("rel_electron", "电子", "Elec", "E"),
     ("rel_muon", "μ子", "Muon", "U"),
     ("rel_spring", "弹簧", "Spring", "S"),
-    ("rel_clock", "原子钟", "Clock", "K"),
     ("rel_galaxy", "星系", "Galaxy", "G"),
 ]
 
@@ -190,16 +191,34 @@ class PhysicsOriginWindow(QMainWindow):
             on_select=self._on_rel_inspector_select,
             on_modified=self._on_rel_scene_modified,
             before_edit=self.push_undo,
+            on_tool=self.select_rel_tool,
             on_duplicate=self.duplicate_selected,
             on_delete=self.delete_selected,
             parent=self,
         )
+        self.rel_inspector.editing_committed.connect(self.rel_viewport.setFocus)
         self.inspector_stack.addWidget(self.inspector)
         self.inspector_stack.addWidget(self.rel_inspector)
         mid.addWidget(self.inspector_stack)
         outer.addLayout(mid, 1)
 
         # 3. Bottom Timeline Transport Bar
+        self.launch_bar = QFrame()
+        self.launch_bar.setObjectName("cardBox")
+        launch = QHBoxLayout(self.launch_bar)
+        launch.setContentsMargins(14, 4, 12, 4)
+        self.launch_reason = QLabel()
+        self.launch_reason.setWordWrap(True)
+        launch.addWidget(self.launch_reason, 1)
+        self.launch_action = QPushButton()
+        self.launch_action.clicked.connect(self._resolve_launch)
+        launch.addWidget(self.launch_action)
+        dismiss = QPushButton("×")
+        dismiss.setFixedWidth(28)
+        dismiss.clicked.connect(self.launch_bar.hide)
+        launch.addWidget(dismiss)
+        self.launch_bar.hide()
+        outer.addWidget(self.launch_bar)
         self._build_timeline_bar()
         outer.addWidget(self.timeline_bar)
 
@@ -222,19 +241,21 @@ class PhysicsOriginWindow(QMainWindow):
 
     @property
     def is_relativity(self) -> bool:
-        return self.i18n.active_realm == "relativity"
+        # A settings reset must never make Play, Undo or Save target a hidden lab.
+        return self.viewport_stack.currentWidget() is self.rel_viewport
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "lbl_mode"):
+        if hasattr(self, "rel_viewport"):
             self._fit_topbar()
 
     def _fit_topbar(self) -> None:
         # Keep the file buttons and the model picker usable on a narrow screen.
-        compact = self.is_relativity and self.width() < 1250
+        compact = self.width() < (1420 if self.is_relativity else 1550)
         self.lbl_brand.setVisible(not compact)
         self.lbl_mode.setVisible(not compact)
-        self.cmb_template.setMinimumWidth(155 if compact else 220)
+        self.cmb_template.setMinimumWidth(110 if compact else 210)
+        self.topbar.layout().setSpacing(3 if self.width() < 1220 else 6)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -323,19 +344,21 @@ class PhysicsOriginWindow(QMainWindow):
             self._overlay_btns[key] = btn
             lay.addWidget(btn)
 
-        # 3-Theme Selector Dropdown Button (Cosmos / Obsidian / Blueprint — free switch in any realm!)
-        self.btn_theme = QPushButton()
-        self.btn_theme.setMinimumWidth(78)
-        self.theme_menu = QMenu(self)
-        self._theme_actions: dict[str, QAction] = {}
-        for tkey in ("obsidian", "cosmos", "blueprint"):
-            act = QAction(self)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _=False, tk=tkey: self.choose_theme(tk))
-            self.theme_menu.addAction(act)
-            self._theme_actions[tkey] = act
-        self.btn_theme.setMenu(self.theme_menu)
-        lay.addWidget(self.btn_theme)
+        # Direct theme choices also work while the simulation is running.
+        themes = QFrame()
+        themes.setObjectName("realmSwitchBox")
+        choices = QHBoxLayout(themes)
+        choices.setContentsMargins(2, 2, 2, 2)
+        choices.setSpacing(2)
+        self.theme_buttons: dict[str, QPushButton] = {}
+        for key in ("obsidian", "cosmos", "blueprint"):
+            btn = QPushButton()
+            btn.setObjectName("themeChoice")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda checked=False, name=key: self.choose_theme(name))
+            choices.addWidget(btn)
+            self.theme_buttons[key] = btn
+        lay.addWidget(themes)
 
         self.btn_settings = QPushButton("⚙")
         self.btn_settings.setFixedWidth(34)
@@ -369,7 +392,7 @@ class PhysicsOriginWindow(QMainWindow):
         clay.addStretch(1)
         self.shelf_stack.addWidget(classical_shelf)
 
-        # Page 1: Relativistic 13-Tool Spacetime Sandbox Shelf
+        # Page 1: Relativistic tools
         rel_shelf = QFrame()
         rel_shelf.setObjectName("toolShelf")
         rlay = QVBoxLayout(rel_shelf)
@@ -497,7 +520,10 @@ class PhysicsOriginWindow(QMainWindow):
     # ==================== REALM SWITCHING (CLASSICAL ⇄ RELATIVITY) ====================
 
     def set_realm(self, realm: str, persist: bool = True) -> None:
+        if self.is_relativity:
+            self.rel_viewport.set_tool(self.rel_viewport.tool)
         self.set_running(False)
+        self.launch_bar.hide()
         if realm != self.i18n.active_realm:
             self.current_file_path = None
         self.i18n.settings["realm"] = realm
@@ -515,8 +541,7 @@ class PhysicsOriginWindow(QMainWindow):
         self.viewport_stack.setCurrentIndex(idx)
         self.inspector_stack.setCurrentIndex(idx)
 
-        # Hide classical-only overlay pills (Snap, Force, CoM) in Relativity mode; keep Undo visible in BOTH realms!
-        for k in ("snapToGrid", "showForces", "showCom"):
+        for k in ("snapToGrid", "showCom"):
             self._overlay_btns[k].setVisible(not is_rel)
         self.btn_undo.setVisible(True)
         self._fit_topbar()
@@ -531,6 +556,9 @@ class PhysicsOriginWindow(QMainWindow):
         self._update_timeline_ui()
 
     def choose_theme(self, theme_name: str) -> None:
+        if theme_name == self.i18n.active_theme:
+            self.theme_buttons[theme_name].setChecked(True)
+            return
         self.i18n.set_active_theme(theme_name)
         self.i18n.save()
         self.apply_settings_and_theme()
@@ -622,6 +650,7 @@ class PhysicsOriginWindow(QMainWindow):
 
     def load_relativity_template(self, key: str) -> None:
         self.set_running(False)
+        self.launch_bar.hide()
         self.select_rel_tool("select")
         self.current_rel_key = key
         was_document = self._rel_document_name is not None
@@ -668,7 +697,9 @@ class PhysicsOriginWindow(QMainWindow):
 
     def apply_settings_and_theme(self) -> None:
         s = self.i18n.settings
+        s["realm"] = "relativity" if self.is_relativity else "classical"
         theme = self.i18n.active_theme
+        s["theme"] = theme
         ui_scale = str(s.get("uiScale", "standard"))
 
         app = QApplication.instance()
@@ -696,8 +727,10 @@ class PhysicsOriginWindow(QMainWindow):
         for k, btn in self._overlay_btns.items():
             btn.setChecked(bool(s.get(k, True)))
 
-        for tk, act in self._theme_actions.items():
-            act.setChecked(tk == theme)
+        for tk, btn in self.theme_buttons.items():
+            btn.setChecked(tk == theme)
+        self.viewport.scope.canvas.theme = theme
+        self.viewport.scope.canvas.update()
 
         self.retranslate()
         self.viewport._layout_overlays()
@@ -732,27 +765,25 @@ class PhysicsOriginWindow(QMainWindow):
         overlay_labels = {
             "showGrid": ("网格", "Grid"),
             "snapToGrid": ("吸附", "Snap"),
-            "showVelocity": ("速度 v", "Vel v"),
-            "showForces": ("受力 F/N", "Force"),
+            "showVelocity": ("速度箭头", "Vel v") if self.is_relativity else ("速度 v", "Vel v"),
+            "showForces": ("力箭头", "Force") if self.is_relativity else ("受力 F/N", "Force"),
             "showCom": ("质心 CoM", "CoM"),
             "showTrails": ("轨迹", "Trails"),
             "showOscilloscope": ("示波器", "Scope"),
         }
         for k, (zh, en) in overlay_labels.items():
             self._overlay_btns[k].setText(L(zh, en))
+        self._overlay_btns["showVelocity"].setToolTip(L("显示或隐藏速度箭头", "Show or hide velocity arrows"))
+        self._overlay_btns["showForces"].setToolTip(L("显示或隐藏力箭头", "Show or hide force arrows"))
 
-        theme = self.i18n.active_theme
         theme_labels = {
-            "obsidian": L("☾ 暗夜", "☾ Obsidian"),
-            "cosmos": L("✦ 深空", "✦ Cosmos"),
-            "blueprint": L("☀ 蓝图", "☀ Blueprint"),
+            "obsidian": L("暗夜", "Dark"),
+            "cosmos": L("深空", "Space"),
+            "blueprint": L("蓝图", "Light"),
         }
-        self.btn_theme.setText(theme_labels.get(theme, "☾"))
-        self.btn_theme.setToolTip(L("切换界面主题（支持深空 / 暗夜 / 蓝图自由切换）", "Switch UI Theme (Cosmos / Obsidian / Blueprint)"))
-
-        self._theme_actions["cosmos"].setText(L("✦ 深空视界 (相对论默认)", "✦ Relativistic Cosmos (Relativity Default)"))
-        self._theme_actions["obsidian"].setText(L("☾ 暗夜工程 (经典默认)", "☾ Obsidian Dark (Classical Default)"))
-        self._theme_actions["blueprint"].setText(L("☀ 工程蓝图 (浅色模式)", "☀ Blueprint Light"))
+        for name, btn in self.theme_buttons.items():
+            btn.setText(theme_labels[name])
+            btn.setToolTip(L(f"切换为{btn.text()}主题", f"Use {name.title()} theme"))
         self.btn_settings.setToolTip(L("软件设置与偏好 (Ctrl+,)", "Preferences & Settings (Ctrl+,)"))
 
         for tid, zh, en, key in SHELF_TOOLS:
@@ -763,6 +794,9 @@ class PhysicsOriginWindow(QMainWindow):
             btn = self._rel_tool_buttons[tid]
             btn.setText(L(zh, en))
             btn.setToolTip(f"{L(zh, en)} ({key})")
+            if tid in ("rel_velocity", "rel_force"):
+                btn.setToolTip(btn.toolTip() + L(" · 拖动设置，Shift 锁轴，Ctrl 微调，双击清零",
+                                                 " · Drag to set, Shift to lock axis, Ctrl for precision, double-click to clear"))
 
         self.btn_rewind.setText(L("⏮ 回初态", "⏮ Rewind"))
         self.btn_step.setText(L("⏭ 单步", "⏭ Step"))
@@ -797,19 +831,138 @@ class PhysicsOriginWindow(QMainWindow):
 
     # ==================== SIMULATION LOOP & TIMELINE ====================
 
+    def _launch_hint(self, message: str, action: str, caption: str) -> None:
+        self.launch_reason.setText(message)
+        self.launch_action.setProperty("action", action)
+        self.launch_action.setText(caption)
+        self.launch_bar.show()
+
+    def _rel_ready(self) -> bool:
+        """Keep invalid setups editable and explain what Play is waiting for."""
+        self.launch_bar.hide()
+        w, vp, L = self.rel_world, self.rel_viewport, self.i18n.L
+        issue = w.scene_issue()
+        if not issue:
+            return True
+        vp.refresh_warning()
+        reason = vp.warning.text()
+        action, caption = "inspect", L("检查场景", "Inspect scene")
+        holes = [b for b in w.bodies if b.alive and b.role == "black_hole"]
+        if not w.bodies and not w.photons:
+            reason = L("画布为空。请添加天体或粒子，也可以直接运行圆轨道示例。",
+                       "The scene is empty. Add a body or try the orbit demo.")
+            action, caption = "demo", L("运行轨道示例", "Run orbit demo")
+        elif w.binary_pair() and issue in ("setup_binary", "binary_only", "no_bh"):
+            if w.circular_binary_speed() is not None:
+                reason = L("这两个黑洞尚未组成双星。可按当前间距设置绕转速度，双星近似忽略自旋。",
+                           "Set orbital velocities for this pair. Binary mode ignores spin.")
+                action, caption = "binary", L("设为双星并运行", "Orbit and run")
+            else:
+                reason = L("两个黑洞相距太近。请用观测工具将它们拖远后再试。",
+                           "Move the black holes farther apart before starting a binary orbit.")
+                action, caption = "move", L("移动黑洞", "Move holes")
+        elif issue in ("single_bh", "binary_only", "no_bh") and len(holes) == 1 and not holes[0].fixed:
+            reason = L("单黑洞场景的引力中心必须固定。可将它的速度清零，或再放置一个动态黑洞。",
+                       "A lone black hole must be stationary. Fix it in place or add a second moving hole.")
+            action, caption = "fix", L("固定黑洞并运行", "Fix and run")
+        elif issue in ("no_bh", "single_bh", "wrong_galaxy", "binary_only") and len(holes) <= 1:
+            action, caption = "auto", L("自动识别并运行", "Auto and run")
+        elif issue == "sr_only" and not any(b.spring_k or b.decay_tau0 or b.turnaround_dist for b in w.bodies):
+            reason = L("单黑洞场景按测试粒子计算轨道。需先关闭粒子间碰撞，可撤销。",
+                       "Single-hole orbits require collisionless probes. You can undo this edit.")
+            action, caption = "probes", L("关闭碰撞并运行", "Disable collisions and run")
+        elif issue == "cosmo_limit" and w.authored_snapshot and w.time:
+            action, caption = "rewind", L("回到初态", "Rewind")
+        self._launch_hint(L("未启动 · ", "Paused · ") + reason, action, caption)
+        return False
+
+    def _explain_stationary_scene(self) -> None:
+        w, L = self.rel_world, self.i18n.L
+        if any(not p.captured for p in w.photons):
+            return
+        active = [b for b in w.bodies if b.alive and not b.decayed and not b.captured]
+        if len(active) == 1 and active[0].role == "black_hole" and active[0].fixed:
+            self._launch_hint(L("时间正在推进。固定黑洞不会自行移动，可添加一颗绕行恒星。",
+                                "Time is advancing. This black hole is fixed. Add an orbiting star."),
+                              "star", L("添加绕行恒星", "Add orbiting star"))
+        elif w.effective_physics_mode() == "sr_kinematics" and any(b.can_apply_force() for b in active):
+            if all(b.fixed or not (b.speed() or b.force_x or b.force_y or b.proper_accel or b.spring_k or
+                                   b.charge * w.electric_x or b.charge * w.electric_y or b.decay_tau0) for b in active):
+                self._launch_hint(L("时间正在推进。当前物体静止，按 I 设置速度或按 F 添加外力。",
+                                    "Time is advancing. Press I to set velocity or F to apply a force."),
+                                  "velocity", L("设置速度", "Set velocity"))
+
+    def _resolve_launch(self) -> None:
+        w, vp = self.rel_world, self.rel_viewport
+        action = self.launch_action.property("action")
+        self.launch_bar.hide()
+        self.set_running(False)
+        if action == "demo":
+            self.load_relativity_template("isco_black_hole")
+        elif action == "rewind":
+            self.rewind_to_start()
+            return
+        elif action == "inspect":
+            self.rel_inspector.tabs.setCurrentIndex(1)
+            return
+        elif action == "move":
+            self.select_rel_tool("select")
+            return
+        elif action == "velocity":
+            target = vp.get_selected_body()
+            if not target or not target.can_apply_force():
+                target = next((b for b in w.bodies if b.can_apply_force()), None)
+                if target:
+                    vp.set_selection(target.id)
+            self.select_rel_tool("rel_velocity")
+            return
+        else:
+            bh = w.get_primary_black_hole()
+            self.push_undo()
+            if action == "binary":
+                w.set_circular_binary()
+            elif action == "star" and bh:
+                x, y = bh.x + 5 * bh.r_s, bh.y
+                vx, vy = w.circular_orbit_velocity(x, y)
+                b = w.add_body(dict(role="star", x=x, y=y, vx=vx, vy=vy,
+                                    name=self.i18n.L("绕行恒星", "Orbiting star")))
+                vp.set_selection(b.id)
+                vp.fit_scene()
+            elif action == "probes":
+                for b in w.bodies:
+                    if b.can_apply_force():
+                        b.collision_mode = "none"
+            elif action in ("fix", "auto"):
+                if action == "fix" and bh:
+                    bh.fixed = True
+                    bh.vx = bh.vy = bh.ux = bh.uy = 0.0
+                w.physics_mode = "auto"
+                if w.effective_physics_mode() == "cosmology_flrw":
+                    w.length_unit, w.time_unit = "Gpc", "Gyr"
+                    w.sync_cosmology()
+                else:
+                    w.sync_gr_state_from_cartesian()
+            w.capture_authored_state()
+            self._refresh_rel_selection()
+            self._on_rel_scene_modified()
+        self.set_running(True)
+
     def set_running(self, running: bool) -> None:
         if running and self.is_relativity:
-            if self.rel_world.scene_issue():
-                self.rel_viewport.refresh_warning()
+            self.rel_viewport.setFocus()
+            if not self._rel_ready():
                 return
             self.select_rel_tool("select")
             self._rel_last_tick = perf_counter()
             self._rel_elapsed = 0.0
         was_running = self.is_running
+        self.launch_bar.hide()
         self.is_running = running
         self.rel_inspector.set_running(running and self.is_relativity)
         if self.is_relativity:
             self.rel_viewport.refresh_warning()
+            if running:
+                self._explain_stationary_scene()
         if was_running and not running and self.is_relativity:
             self._update_timeline_ui()
         self._update_play_button()
@@ -862,8 +1015,7 @@ class PhysicsOriginWindow(QMainWindow):
         self.set_running(False)
         dt = (1.0 / 60.0) * self.sim_speed
         if self.is_relativity:
-            if self.rel_world.scene_issue():
-                self.rel_viewport.refresh_warning()
+            if not self._rel_ready():
                 return
             self._advance_relativity(1)
             self._refresh_rel_selection()
@@ -1019,9 +1171,12 @@ class PhysicsOriginWindow(QMainWindow):
             btn.setIcon(make_tool_icon(tid, active_col if is_cur else icon_col, 20))
 
     def select_rel_tool(self, tool_id: str) -> None:
+        self.launch_bar.hide()
         if tool_id != "select" and self.is_relativity and self.is_running:
             self.set_running(False)
         self.rel_viewport.set_tool(tool_id)
+        if tool_id in ("rel_velocity", "rel_force"):
+            self.rel_viewport.setFocus()
         theme = self.i18n.active_theme
         icon_col = "#b8aed6" if theme == "cosmos" else ("#9ec0e6" if theme == "obsidian" else "#334d70")
         active_col = "#f5a623" if theme == "cosmos" else ("#38d9f5" if theme == "obsidian" else "#0284c7")
@@ -1059,6 +1214,7 @@ class PhysicsOriginWindow(QMainWindow):
         self.rel_inspector.tabs.setCurrentIndex(0)
 
     def _on_rel_scene_modified(self) -> None:
+        self.launch_bar.hide()
         self.rel_viewport.refresh_warning()
         self.rel_viewport.refresh_units()
         if len(self.rel_world.history) == 1:
@@ -1078,7 +1234,16 @@ class PhysicsOriginWindow(QMainWindow):
         if self.is_relativity:
             if self.is_running:
                 self.set_running(False)
-            self._rel_undo_stack.append(self._rel_snapshot())
+            w = self.rel_world
+            snap = self._rel_snapshot()
+            snap["_selection"] = self.rel_viewport.selected_id, self.rel_viewport.selected_kind
+            if len(w.history) > 1:
+                # Retain just the latest recorded timeline. Frames contain immutable
+                # samples so the undo entry only needs a shallow copy of the list.
+                for previous in self._rel_undo_stack:
+                    previous.pop("_timeline", None)
+                snap["_timeline"] = (w.history.copy(), w.history_index, w._future_bodies.copy())
+            self._rel_undo_stack.append(snap)
             if len(self._rel_undo_stack) > 40:
                 self._rel_undo_stack.pop(0)
             return
@@ -1092,10 +1257,15 @@ class PhysicsOriginWindow(QMainWindow):
                 return
             self.set_running(False)
             snap = self._rel_undo_stack.pop()
+            selection = snap.pop("_selection")
+            timeline = snap.pop("_timeline", None)
             self.rel_world.load_scene_data(snap)
+            if timeline:
+                self.rel_world.history, index, self.rel_world._future_bodies = timeline
+                self.rel_world.scrub_to_history_index(index)
             self.i18n.translate_world_entities(self.rel_world)
             self.rel_inspector.sync_global_fields()
-            self.rel_viewport.set_selection(None, None)
+            self.rel_viewport.set_selection(*selection)
             self._on_rel_scene_modified()
             return
         if not self._undo_stack:

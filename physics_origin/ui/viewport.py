@@ -211,6 +211,8 @@ class PhysicsViewport(QWidget):
 
     def _update_zoom_label(self) -> None:
         self.lbl_zoom.setText(f"{round(self.zoom)} px/m")
+        if self.hud_bottom.sizeHint().width() > self.hud_bottom.width():
+            self._layout_overlays()
 
     def world_to_screen(self, wx: float, wy: float) -> tuple[float, float]:
         sx = self.width() * 0.5 + (wx - self.cam_x) * self.zoom
@@ -260,7 +262,9 @@ class PhysicsViewport(QWidget):
         self.scope.setVisible(show_scope)
         if show_scope:
             sw, sh = self.scope.width(), self.scope.height()
-            self.scope.move(max(12, w - sw - 12), max(44, h - sh - 12))
+            # Keep the reset button reachable when the two panels no longer fit side by side.
+            offset = bh + 8 if w < bw + sw + 36 else 0
+            self.scope.move(max(12, w - sw - 12), max(44, h - sh - 12 - offset))
 
     # ==================== LIVE SIMULATION TUG ====================
 
@@ -630,6 +634,8 @@ class PhysicsViewport(QWidget):
         self._cursor_w = (wx, wy)
         p_dec = int(self.i18n.settings.get("precision", 3))
         self.lbl_cursor.setText(f"X: {wx:.{p_dec}f} m   Y: {wy:.{p_dec}f} m")
+        if self.hud_bottom.sizeHint().width() > self.hud_bottom.width():
+            self._layout_overlays()
 
         alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
         swx, swy = self.snap_world(wx, wy, alt_held)

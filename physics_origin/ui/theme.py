@@ -423,6 +423,16 @@ def build_stylesheet(theme: str = "obsidian", ui_scale: str = "standard") -> str
         color: {c['accent_text']};
         font-weight: 600;
     }}
+    QPushButton#themeChoice {{
+        padding: 4px 6px;
+        font-size: {f_xs}px;
+        border-radius: 4px;
+    }}
+    QPushButton#themeChoice:checked {{
+        color: {c['accent_btn_fg']};
+        background-color: {c['accent']};
+        border-color: {c['accent']};
+    }}
     QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{
         background-color: {c['bg2']};
         color: {c['text']};
@@ -645,11 +655,11 @@ def make_tool_icon(tool_id: str, color_hex: str = "#9fb4d4", size: int = 22) -> 
         p.drawLine(QPointF(s * 0.46, cy), QPointF(s - m, s * 0.26))
         p.drawLine(QPointF(s * 0.46, cy), QPointF(s - m, cy))
         p.drawLine(QPointF(s * 0.46, cy), QPointF(s - m, s * 0.74))
-    elif tool_id == "velocity":
+    elif tool_id in ("velocity", "rel_velocity"):
         p.drawLine(QPointF(m, s * 0.72), QPointF(s * 0.78, s * 0.24))
         p.drawLine(QPointF(s * 0.78, s * 0.24), QPointF(s * 0.56, s * 0.26))
         p.drawLine(QPointF(s * 0.78, s * 0.24), QPointF(s * 0.70, s * 0.46))
-    elif tool_id == "force":
+    elif tool_id in ("force", "rel_force"):
         p.drawLine(QPointF(m, cy), QPointF(s - m, cy))
         p.drawLine(QPointF(s - m, cy), QPointF(s * 0.62, s * 0.28))
         p.drawLine(QPointF(s - m, cy), QPointF(s * 0.62, s * 0.72))

@@ -59,6 +59,7 @@ jobs:
           }
           Test-PhysicsScene "classical" @("--realm","classical","--lang","en-US","--template","velocity_selector")
           Test-PhysicsScene "relativity" @("--realm","relativity","--lang","zh-CN","--template","kerr_frame_dragging")
+          Test-PhysicsScene "controls" @("--realm","relativity","--template","schwarzschild_precession","--check-controls")
           Test-PhysicsScene "example" @("examples/kerr-orbits.phso","--lang","zh-CN")
           Copy-Item -LiteralPath "dist\Physics Origin.exe" -Destination "dist\Physics-Origin.exe"
 
@@ -79,6 +80,8 @@ jobs:
             examples/kerr-orbits.phso
           body: |
             下载 **Physics-Origin.exe** 即可在 Windows 上运行。通过「打开」载入 **kerr-orbits.phso**，按空格观察克尔黑洞周围的顺行与逆行轨道。
+
+            相对论模式下可按 **I** 设置速度、按 **F** 施加恒力。选中天体后在画布空白处拖动，或在右侧输入 X、Y 分量。按住 Shift 锁定方向，按住 Ctrl 微调。右上角可直接切换暗夜、深空和蓝图主题。
 
             [搭建与操作说明](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) · [验证方法和模型边界](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/physics-benchmark-results.md)
           generate_release_notes: true

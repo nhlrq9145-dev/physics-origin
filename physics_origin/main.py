@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
@@ -18,6 +19,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="Physics Origin", add_help=True)
     parser.add_argument("scene_file", nargs="?", default=None, help="Optional .phso/.json scene file to open")
     parser.add_argument("--smoke-test", action="store_true", help="Run automated visual smoke verification and exit")
+    parser.add_argument("--check-controls", action="store_true", help="Exercise the packaged relativity controls before smoke capture")
     parser.add_argument("--realm", choices=["classical", "relativity"], default=None, help="Initial physics realm")
     parser.add_argument("--lang", choices=["zh-CN", "en-US"], default=None, help="Override UI language")
     parser.add_argument("--theme", choices=["obsidian", "blueprint", "cosmos"], default=None, help="Override active theme")
@@ -37,7 +39,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("Physics Origin")
     app.setOrganizationName("Physics Origin")
 
-    i18n = SettingsAndI18n(settings_path=args.settings_file)
+    check_controls = args.smoke_test and args.check_controls
+    # The input-path check saves themes and resets preferences. Isolate it from user settings.
+    check_dir = TemporaryDirectory() if check_controls else None
+    i18n = SettingsAndI18n(settings_path=Path(check_dir.name) / "settings.json" if check_dir else args.settings_file)
     if args.lang:
         i18n.settings["lang"] = args.lang
     if args.realm:
@@ -95,7 +100,46 @@ def main(argv: list[str] | None = None) -> int:
             )
             app.quit()
 
-        QTimer.singleShot(280, _finish_smoke)
+        def _check_controls() -> None:
+            if not win.is_relativity:
+                win.btn_realm_relativity.click()
+            dlg = SettingsDialog(i18n=i18n, on_changed=win.apply_settings_and_theme, parent=win)
+            dlg.btn_reset.click()
+            dlg.close()
+            start_t, classical_t = win.rel_world.time, win.world.time
+            win.btn_play.click()
+            win.theme_buttons["blueprint"].click()
+
+            def check_progress() -> None:
+                if not (win.is_running and win.is_relativity and i18n.active_realm == "relativity"
+                        and i18n.active_theme == "blueprint" and win.rel_world.time > start_t
+                        and win.world.time == classical_t and win.scrubber.maximum() > 0):
+                    app.exit(2)
+                    return
+                win.btn_play.click()
+                win.btn_rewind.click()
+                if win.is_running or win.rel_world.time != 0:
+                    app.exit(3)
+                    return
+                # Exercise the packaged inspector without requiring QtTest in the executable.
+                probe = next((b for b in win.rel_world.bodies if b.can_apply_force()), None)
+                if probe is None:
+                    app.exit(4)
+                    return
+                win.rel_viewport.set_selection(probe.id)
+                fields = win.rel_inspector._live_inputs
+                fields["force_x"].setValue(0.02)
+                fields["vy"].setValue(0.1)
+                if probe.force_x != 0.02 or abs(probe.vy / win.rel_world.c - 0.1) > 1e-6:
+                    app.exit(5)
+                    return
+                win.btn_undo.click()
+                win.btn_undo.click()
+                _finish_smoke()
+
+            QTimer.singleShot(650, check_progress)
+
+        QTimer.singleShot(280, _check_controls if check_controls else _finish_smoke)
 
     return app.exec()
 

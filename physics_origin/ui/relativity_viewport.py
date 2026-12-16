@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -24,6 +25,16 @@ from ..relativity.world import RelativisticBody, RelativisticPhoton, Relativisti
 from .i18n import SettingsAndI18n
 from .oscilloscope import _ScopeCanvas
 from .theme import CANVAS_PALETTES
+
+
+_LIGHT_ACCENTS = {
+    "#f5a623": "#92400e",
+    "#c084fc": "#6d28d9",
+    "#38d9f5": "#0369a1",
+    "#34d399": "#047857",
+    "#fb7185": "#be123c",
+    "#60a5fa": "#1d4ed8",
+}
 
 
 class RelativityOscilloscope(QFrame):
@@ -113,20 +124,28 @@ class RelativityOscilloscope(QFrame):
         self.btn_eng.setText(L("能量", "Energy"))
         self.btn_gw.setText(L("宇宙学", "Cosmos") if self._physics == "cosmology_flrw" else L("引力波/红移", "GW / z"))
         self._refresh_legend()
+        self._redraw()
 
     def _refresh_legend(self) -> None:
         L = self.i18n.L
         if self.mode == "dilation" and self._ray_mode:
-            legend = [("#f5a623", "λ / λ₀"), ("#c084fc", "Eγ / mc²")]
+            labels = ("λ / λ₀", "Eγ / mc²")
         elif self.mode == "dilation":
-            rate = "dt/dτ" if self._physics.startswith("gr_") else "γ"
-            legend = [("#f5a623", "β = |v|/c"), ("#c084fc", rate)]
+            labels = ("β = |v|/c", "dt/dτ" if self._physics.startswith("gr_") else "γ")
         elif self.mode == "energy":
-            legend = [("#f5a623", L("总能量 E", "Total E")), ("#38d9f5", "E − Σm₀c²")]
+            labels = (L("总能量 E", "Total E"), "E − Σm₀c²")
         elif self._physics == "cosmology_flrw":
-            legend = [("#34d399", L("尺度因子 a(t)", "Scale a(t)")), ("#fb7185", "Hd/c")]
+            labels = (L("尺度因子 a(t)", "Scale a(t)"), "Hd/c")
         else:
-            legend = [("#c084fc", L("引力波 h+", "GW h+")), ("#fb7185", "z")]
+            labels = (L("引力波 h+", "GW h+"), "z")
+        self._colors = {
+            "dilation": ("#f5a623", "#c084fc"),
+            "energy": ("#f5a623", "#38d9f5"),
+            "gw": ("#34d399" if self._physics == "cosmology_flrw" else "#c084fc", "#fb7185"),
+        }[self.mode]
+        if self.i18n.active_theme == "blueprint":
+            self._colors = tuple(_LIGHT_ACCENTS[color] for color in self._colors)
+        legend = zip(self._colors, labels)
         self.lbl_legend.setText(" &nbsp; ".join(f"<span style='color:{col}'>● {text}</span>" for col, text in legend))
 
     def push_sample(self, world: RelativisticWorld, selected_body: RelativisticBody | None,
@@ -190,34 +209,18 @@ class RelativityOscilloscope(QFrame):
                 self.lbl_readout.setText(f"h+={tel['gw_strain']:+.3f} · f={tel['gw_freq']:.3f}")
 
     def _redraw(self) -> None:
-        theme = self.i18n.active_theme
         if self.mode == "dilation":
-            self.canvas.set_data(
-                [
-                    (self.buf_beta, "#f5a623", False),
-                    (self.buf_gamma, "#c084fc", False),
-                ],
-                theme,
-                zero_line=False,
-            )
+            first, second = self.buf_beta, self.buf_gamma
         elif self.mode == "energy":
-            self.canvas.set_data(
-                [
-                    (self.buf_etot, "#f5a623", False),
-                    (self.buf_ek, "#38d9f5", False),
-                ],
-                theme,
-                zero_line=False,
-            )
+            first, second = self.buf_etot, self.buf_ek
         else:
-            self.canvas.set_data(
-                [
-                    (self.buf_a, "#34d399", False) if self._physics == "cosmology_flrw" else (self.buf_gw, "#c084fc", False),
-                    (self.buf_z, "#fb7185", True),
-                ],
-                theme,
-                zero_line=True,
-            )
+            first = self.buf_a if self._physics == "cosmology_flrw" else self.buf_gw
+            second = self.buf_z
+        gw = self.mode == "gw"
+        self.canvas.set_data(
+            [(first, self._colors[0], False), (second, self._colors[1], gw)],
+            self.i18n.active_theme, zero_line=gw,
+        )
 
 
 class RelativityViewport(QWidget):
@@ -254,6 +257,8 @@ class RelativityViewport(QWidget):
 
         self._drag_mode: str | None = None
         self._drag_changed = False
+        self._vector_handle = False
+        self._vector_preview: tuple[float, float] | None = None
         self._press_px = (0.0, 0.0)
         self.auto_frame = True
         self._fit_zoom = self.zoom
@@ -326,14 +331,20 @@ class RelativityViewport(QWidget):
         if self.tool == "select" and self.world.time:
             return L("已暂停 · 拖动或修改参数会将当前画面设为新初态", "Paused · Editing starts a new experiment at this frame")
         prompts = {
-            "select": L("点选查看 · 拖动移位 · 拖箭头调速 · 右键平移 · 滚轮缩放", "Select · Drag to move or aim · Right-drag to pan · Wheel to zoom"),
+            "select": L("拖动移位 · I 调速度 · F 加外力 · 右键平移 · 滚轮缩放", "Drag to move · I velocity · F force · Right-drag to pan · Wheel to zoom"),
+            "rel_velocity": L("拖动物体或选中后在空白处拖动设速度 · 光子只改方向 · Shift 锁轴 · 双击物体清零",
+                              "Drag a body or drag anywhere after selecting it · Aim photons · Shift locks an axis · Double-click a body to stop"),
+            "rel_force": L("拖动物体或选中后在空白处拖动设恒力 · Shift 锁轴 · Ctrl 微调 · 双击物体清零",
+                           "Drag a body or drag anywhere after selecting it · Shift locks an axis · Ctrl for precision · Double-click to clear force"),
             "rel_bh": L("单击放置静止黑洞 · 拖动或 Shift 放置双星成员", "Click for a fixed black hole · Drag or Shift for a binary member"),
             "rel_kerr_bh": L("单击放置旋转黑洞 · 右侧可调自旋和半径", "Click for a Kerr black hole · Edit spin and radius on the right"),
             "rel_star": L("拖动设初速 · Shift 单击取圆轨道 · 拖动选顺逆方向", "Drag for velocity · Shift for a circular orbit · Drag for direction"),
             "rel_cluster": L("拖动发射 13 个星团质元 · 观察潮汐拉伸", "Drag to launch a 13-particle tidal cluster"),
             "rel_photon": L("拖动瞄准 · Shift 同时发射 5 束平行光", "Drag to aim · Shift for five parallel rays"),
             "rel_ship": L("拖动设巡航初速 · 狭义相对论下单击为匀加速", "Drag for cruise velocity · Click in SR for constant acceleration"),
-            "rel_particle": L("拖动发射粒子 · 右侧可调碰撞模式和电荷", "Drag to launch · Set collision type and charge on the right"),
+            "rel_particle": L("拖动发射测试粒子 · 单黑洞场景中沿测地线运动，不参与碰撞", "Drag to launch a test particle · No collisions in single-hole models")
+            if self.world.effective_physics_mode() in ("gr_schwarzschild", "gr_kerr")
+            else L("拖动发射粒子 · 右侧可调碰撞模式和电荷", "Drag to launch · Set collision type and charge on the right"),
             "rel_electron": L("单击放置靶电子 · 在狭义相对论下用光子轰击", "Click to place a target electron · Shoot a photon in SR"),
             "rel_muon": L("单击向下发射 μ 子 · 拖动设定初速度", "Click to emit a downward muon · Drag for velocity"),
             "rel_spring": L("从锚点拖至振子释放位置", "Drag from the anchor to the release position"),
@@ -353,7 +364,7 @@ class RelativityViewport(QWidget):
             "binary_only": L("双黑洞模式只计算两个动态黑洞。请移除其他对象或切换模式。", "Binary GW requires just two dynamic black holes."),
             "galaxies_only": L("宇宙学模式只计算共动星系。请分开搭建其他实验。", "FLRW evolves galaxies only. Keep other experiments separate."),
             "wrong_galaxy": L("星系需要宇宙学模式。请在右侧选择自动或 FLRW。", "Choose Auto or FLRW for galaxies."),
-            "sr_only": L("当前黑洞模型不计算碰撞、衰变、弹簧或推进。请使用自由星体或新建狭义相对论场景。", "Use free probes near a black hole. Use SR for collisions, decay, springs or thrust."),
+            "sr_only": L("单黑洞场景支持外力与推力。请关闭碰撞、衰变、弹簧或惯性折返后再运行。", "Use SR for collisions, decay, springs or inertial turnaround. Single-hole probes can use force and thrust."),
             "no_bh": L("狭义相对论不计算黑洞引力。请在右侧切换为自动模式。", "Select Auto to enable gravity around a black hole."),
             "static_limit": L("固定天体位于静止极限内。请将它移到 r > r_s。", "Move the stationary body outside the static limit (r > r_s)."),
         }
@@ -373,11 +384,15 @@ class RelativityViewport(QWidget):
             self._commit_drag()
         self.tool = tid
         self._drag_mode = None
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._vector_preview = None
+        self._reset_cursor()
         self.refresh_warning()
         self.update()
 
     def set_selection(self, bid: int | None, kind: str | None = None) -> None:
+        if self._drag_mode in ("rel_velocity", "rel_force"):
+            self._drag_mode = None
+            self._vector_preview = None
         if bid is None:
             self.selected_kind = None
             self.selected_id = None
@@ -534,12 +549,147 @@ class RelativityViewport(QWidget):
         if self.push_undo_fn is not None:
             self.push_undo_fn()
 
-    def _vel_handle_screen_pos(self, b: RelativisticBody) -> tuple[float, float] | None:
+    def _reset_cursor(self) -> None:
+        editing = self.tool in ("rel_velocity", "rel_force")
+        self.setCursor(Qt.CursorShape.CrossCursor if editing else Qt.CursorShape.ArrowCursor)
+
+    def _hit_entity(self, wx: float, wy: float) -> tuple[str | None, int | None]:
+        tol = 14.0 / self.zoom
+        nearest: tuple[str | None, int | None] = (None, None)
+        best = math.inf
+        for b in self.world.bodies:
+            if b.alive and not b.captured:
+                d = math.hypot(wx - b.x, wy - b.y)
+                if d <= max(b.radius, tol) and d < best:
+                    nearest, best = ("body", b.id), d
+        for ray in self.world.photons:
+            if not ray.captured:
+                d = math.hypot(wx - ray.x, wy - ray.y)
+                if d <= tol and d < best:
+                    nearest, best = ("photon", ray.id), d
+        return nearest
+
+    def _can_force(self, b: RelativisticBody) -> bool:
+        return b.can_apply_force() and self.world.effective_physics_mode() in (
+            "sr_kinematics", "gr_schwarzschild", "gr_kerr"
+        )
+
+    def _force_per_pixel(self, b: RelativisticBody) -> float:
+        # Scaling by rest mass makes a given gesture equally useful on a light
+        # muon and on a starship. GR orbital accelerations need finer control.
+        scale = 0.001 if self.world.effective_physics_mode() == "sr_kinematics" else 0.0001
+        return scale * b.rest_mass * self.world.c
+
+    def _force_handle_screen_pos(self, b: RelativisticBody, preview: tuple[float, float] | None = None) -> tuple[float, float] | None:
+        fx, fy = preview or (b.force_x, b.force_y)
+        force = math.hypot(fx, fy)
+        if not force or not self._can_force(b):
+            return None
+        x, y = self.world_to_screen(b.x, b.y)
+        length = self._handle_offset(b) + min(160.0, force / self._force_per_pixel(b))
+        return x + length * fx / force, y - length * fy / force
+
+    def _vector_issue(self, tool: str) -> str:
+        L = self.i18n.L
+        ray = self.get_selected_photon()
+        if ray is not None:
+            if ray.captured:
+                return L("该光子已被捕获，请先回到初态。", "This photon was captured. Rewind first.")
+            if tool == "rel_force":
+                return L("光子不能施加恒力。按 I 拖动改变方向。", "Photons do not accept an applied force. Use I to aim.")
+            return ""
+        b = self.get_selected_body()
+        if b is None:
+            return L("先放置或选中一个可运动的对象，再拖动箭头。", "Place or select a moving body before drawing a vector.")
+        if not b.alive or b.captured or b.decayed:
+            return L("该对象已被捕获、并合或衰变，请先回到初态。", "The object was captured, merged or decayed. Rewind first.")
+        if b.role == "galaxy":
+            return L("共动星系随空间膨胀运动，请在「场景与参数」中调整宇宙学参数。", "Comoving galaxies follow expansion. Use Scene & physics to edit cosmology.")
+        if b.fixed:
+            return L("该对象已固定。请选中可运动的物体，或先在右侧取消固定。", "Choose a moving body or uncheck Fixed in Properties.")
+        if tool == "rel_force" and not self._can_force(b):
+            return L("恒力适用于狭义相对论粒子或单黑洞周围的测试天体。", "Apply force to a particle in SR or a probe around a single black hole.")
+        return ""
+
+    def _begin_vector(self, tool: str, handle: bool) -> None:
+        issue = self._vector_issue(tool)
+        self.refresh_warning(issue)
+        if issue:
+            return
+        self._vector_handle = handle
+        self._vector_preview = None
+        self._drag_mode = tool
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def _preview_vector(self, event: QMouseEvent) -> tuple[float, float] | None:
+        """Use screen displacements for both preview and commit, independent of zoom."""
+        sx, sy = event.position().x(), event.position().y()
+        if math.dist((sx, sy), self._press_px) < 4.0:
+            return None
+        b = self.get_selected_body()
+        obj = b or self.get_selected_photon()
+        if obj is None:
+            return None
+        x, y = self.world_to_screen(obj.x, obj.y) if self._vector_handle else self._press_px
+        dx, dy = sx - x, y - sy
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if abs(dx) >= abs(dy):
+                dy = 0.0
+            else:
+                dx = 0.0
+        distance = math.hypot(dx, dy)
+        if not b:
+            return (dx / distance, dy / distance) if distance > 1e-6 else None
+        length = max(0.0, distance - self._handle_offset(b)) if self._vector_handle else distance
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            length *= 0.1
+        if self._drag_mode == "rel_force":
+            scale = self._force_per_pixel(b)
+            if self._vector_handle:
+                scale = max(scale, math.hypot(b.force_x, b.force_y) / 160.0)
+            magnitude = min(1000.0, length * scale)
+        else:
+            beta = length / (100.0 if self._vector_handle else 160.0)
+            magnitude = min(5.0 if b.newtonian_only else 0.999, beta) * self.world.c
+        scale = magnitude / max(distance, 1e-12)
+        vx, vy = dx * scale, dy * scale
+        if self._drag_mode == "rel_velocity" and not b.newtonian_only and b.role != "black_hole":
+            return self.world.constrain_gr_velocity(b.x, b.y, vx, vy)
+        return vx, vy
+
+    def _commit_vector(self, tool: str, values: tuple[float, float]) -> None:
+        b, ray = self.get_selected_body(), self.get_selected_photon()
+        if self.is_running_fn() or self._vector_issue(tool):
+            return
+        if ray is not None:
+            previous = ray.kx, ray.ky
+        elif b is not None:
+            previous = (b.force_x, b.force_y) if tool == "rel_force" else (b.vx, b.vy)
+        else:
+            return
+        if math.dist(previous, values) < 1e-12:
+            return
+        self._push_undo()
+        if ray is not None:
+            ray.kx, ray.ky = values
+            self.world.sync_gr_state_from_cartesian(ray)
+        elif tool == "rel_force":
+            b.force_x, b.force_y = values
+        else:
+            b.vx, b.vy = values
+            if b.turnaround_dist:
+                b.turnaround_origin = (b.x, b.y)
+                b.turnaround_done = False
+            self.world.sync_gr_state_from_cartesian(b)
+        self._commit_drag()
+
+    def _vel_handle_screen_pos(self, b: RelativisticBody, preview: tuple[float, float] | None = None) -> tuple[float, float] | None:
         if b.fixed or b.role == "galaxy" or not b.alive or b.captured or b.decayed:
             return None
         x0, y0 = self.world_to_screen(b.x, b.y)
-        spd = b.speed()
-        ux, uy = (b.vx / spd, b.vy / spd) if spd else (1.0, 0.0)
+        vx, vy = preview or (b.vx, b.vy)
+        spd = math.hypot(vx, vy)
+        ux, uy = (vx / spd, vy / spd) if spd else (1.0, 0.0)
         length = self._handle_offset(b) + 100.0 * spd / self.world.c
         return x0 + ux * length, y0 - uy * length
 
@@ -560,7 +710,7 @@ class RelativityViewport(QWidget):
             return (0.0, -0.995 * self.world.c) if self.tool == "rel_muon" else (0.0, 0.0)
         beta = min(0.55 if self.tool == "rel_bh" else 0.999, pixels / 160.0)
         factor = beta * self.world.c / distance
-        if self.tool in ("rel_star", "rel_cluster", "rel_ship"):
+        if self.tool in ("rel_star", "rel_cluster", "rel_ship", "rel_particle"):
             return self.world.constrain_gr_velocity(x, y, dx * factor, dy * factor)
         return dx * factor, dy * factor
 
@@ -608,47 +758,27 @@ class RelativityViewport(QWidget):
         if self.tool != "select" and self.is_running_fn():
             return
 
-        if self.tool == "select":
-            # 1. Check velocity/direction handle on currently selected body or photon first!
-            sel_b = self.get_selected_body()
-            if sel_b is not None and not self.is_running_fn():
-                vh = self._vel_handle_screen_pos(sel_b)
-                if vh is not None and math.hypot(sx - vh[0], sy - vh[1]) <= 13.0:
-                    self._drag_mode = "drag_vel"
-                    self._drag_start_w = (sel_b.x, sel_b.y)
-                    self._drag_curr_w = (wx, wy)
+        if self.tool in ("select", "rel_velocity", "rel_force"):
+            best_kind, best_id = self._hit_entity(wx, wy)
+            if not self.is_running_fn() and (self.tool == "select" or best_id is None):
+                body, ray = self.get_selected_body(), self.get_selected_photon()
+                handles = {}
+                if body:
+                    handles["rel_velocity"] = self._vel_handle_screen_pos(body)
+                    if self.tool == "rel_force" or self.i18n.settings.get("showForces", True):
+                        handles["rel_force"] = self._force_handle_screen_pos(body)
+                elif ray and not ray.captured:
+                    handles["rel_velocity"] = self._photon_handle_screen_pos(ray)
+                distances = [(math.dist((sx, sy), pt), mode) for mode, pt in handles.items()
+                             if pt and self.tool in ("select", mode)]
+                if distances and min(distances)[0] <= 12:
+                    self._begin_vector(min(distances)[1], handle=True)
                     return
-            sel_ph = self.get_selected_photon()
-            if sel_ph is not None and not sel_ph.captured and not self.is_running_fn():
-                ph_h = self._photon_handle_screen_pos(sel_ph)
-                if math.hypot(sx - ph_h[0], sy - ph_h[1]) <= 13.0:
-                    self._drag_mode = "drag_photon_dir"
-                    self._drag_start_w = (sel_ph.x, sel_ph.y)
-                    self._drag_curr_w = (wx, wy)
-                    return
-
-            # 2. Hit-test bodies and photons
-            tol = 14.0 / self.zoom
-            best_kind: str | None = None
-            best_id: int | None = None
-            best_d = math.inf
-            for b in self.world.bodies:
-                if not b.alive or b.captured:
-                    continue
-                d = math.hypot(wx - b.x, wy - b.y)
-                if d <= max(b.radius, tol) and d < best_d:
-                    best_d = d
-                    best_kind = "body"
-                    best_id = b.id
-            for ph in self.world.photons:
-                if ph.captured:
-                    continue
-                d = math.hypot(wx - ph.x, wy - ph.y)
-                if d <= tol and d < best_d:
-                    best_d = d
-                    best_kind = "photon"
-                    best_id = ph.id
-
+            if self.tool != "select":
+                if best_id is not None and best_id != self.selected_id:
+                    self.set_selection(best_id, best_kind)
+                self._begin_vector(self.tool, handle=False)
+                return
             self.set_selection(best_id, best_kind)
             if best_id is not None and not self.is_running_fn():
                 self._drag_start_w = (wx, wy)
@@ -771,6 +901,32 @@ class RelativityViewport(QWidget):
             self._drag_curr_w = (wx, wy)
             self.update()
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if (self.tool not in ("rel_velocity", "rel_force") or self.is_running_fn()
+                or event.button() != Qt.MouseButton.LeftButton):
+            super().mouseDoubleClickEvent(event)
+            return
+        pos = event.position()
+        kind, oid = self._hit_entity(*self.screen_to_world(pos.x(), pos.y()))
+        if oid is None:
+            return
+        self.set_selection(oid, kind)
+        issue = self._vector_issue(self.tool)
+        if kind == "photon" and not issue:
+            issue = self.i18n.L("光子不能静止，请拖动改变方向。", "A photon cannot stop. Drag to aim.")
+        self.refresh_warning(issue)
+        if not issue:
+            self._commit_vector(self.tool, (0.0, 0.0))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape and self._drag_mode in ("rel_velocity", "rel_force"):
+            self._drag_mode = None
+            self._vector_preview = None
+            self._reset_cursor()
+            self.update()
+            return
+        super().keyPressEvent(event)
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         sx, sy = event.position().x(), event.position().y()
         wx, wy = self.screen_to_world(sx, sy)
@@ -786,6 +942,11 @@ class RelativityViewport(QWidget):
             self.update()
             return
         if not self._drag_mode:
+            return
+        if self._drag_mode in ("rel_velocity", "rel_force"):
+            self._drag_curr_w = (wx, wy)
+            self._vector_preview = self._preview_vector(event)
+            self.update()
             return
         if self._drag_mode.startswith("spawn_"):
             self._drag_curr_w = (wx, wy)
@@ -830,41 +991,24 @@ class RelativityViewport(QWidget):
                 self.world.sync_gr_state_from_cartesian(ph)
                 ph.trail = [(ph.x, ph.y)]
                 self.update()
-        elif self._drag_mode == "drag_vel":
-            b = self.get_selected_body()
-            if b is not None:
-                dx, dy = wx - b.x, wy - b.y
-                distance = math.hypot(dx, dy)
-                length = max(0.0, distance * self.zoom - self._handle_offset(b))
-                beta = min(5.0 if b.newtonian_only else 0.999, length / 100.0)
-                scale = beta * self.world.c / max(1e-12, distance)
-                b.vx, b.vy = dx * scale, dy * scale
-                if b.turnaround_dist:
-                    b.turnaround_origin = (b.x, b.y)
-                    b.turnaround_done = False
-                self.world.sync_gr_state_from_cartesian(b)
-                self.update()
-        elif self._drag_mode == "drag_photon_dir":
-            ph = self.get_selected_photon()
-            if ph is not None:
-                dx, dy = wx - ph.x, wy - ph.y
-                km = math.hypot(dx, dy)
-                if km > 1e-3:
-                    ph.kx, ph.ky = dx / km, dy / km
-                    self.world.sync_gr_state_from_cartesian(ph)
-                self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         mode = self._drag_mode
         if not mode or (event.button() != Qt.MouseButton.LeftButton and mode != "pan"):
             return
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._reset_cursor()
         if mode == "pan":
             self._drag_mode = None
             return
         # Qt can coalesce mouse moves. Always sample the actual release position.
         self.mouseMoveEvent(event)
         self._drag_mode = None
+        if mode in ("rel_velocity", "rel_force"):
+            values, self._vector_preview = self._vector_preview, None
+            if values is not None:
+                self._commit_vector(mode, values)
+            self.update()
+            return
         if not mode.startswith("spawn_"):
             if self._drag_changed:
                 self._commit_drag()
@@ -1015,7 +1159,7 @@ class RelativityViewport(QWidget):
                     "vy": vy,
                     "rest_mass": 1.0,
                     "radius": 0.36,
-                    "collision_mode": "elastic",
+                    "collision_mode": "elastic" if self.world.effective_physics_mode() == "sr_kinematics" else "none",
                     "color": "#fb7185" if (len(self.world.bodies) % 2 == 1) else "#38d9f5",
                 }
             )
@@ -1121,7 +1265,9 @@ class RelativityViewport(QWidget):
         # 10. Velocity Vectors & Interactive Selection Handles
         if self.i18n.settings.get("showVelocity", True):
             self._draw_rel_velocities(p, pal)
-        if not self.is_running_fn() and self.tool == "select":
+        if self.i18n.settings.get("showForces", True):
+            self._draw_rel_forces(p, pal)
+        if not self.is_running_fn() and self.tool in ("select", "rel_velocity", "rel_force"):
             self._draw_selection_handles(p, pal)
 
         # 11. Spawn drag preview (velocity vector / spring coil / lensing fan)
@@ -1168,39 +1314,120 @@ class RelativityViewport(QWidget):
             c_h.setAlpha(195)
             p.setPen(c_h)
             hint = self.i18n.L(
-                "按 B 放置黑洞，再按 M 并按住 Shift 单击远处，建立圆轨道。\\n也可以按 P 拖动发射粒子，或按 G 添加共动星系。",
-                "Press B to place a black hole, then M and Shift-click farther away for a circular orbit.\\nOr launch particles with P or place galaxies with G.",
+                "按 B 放置黑洞，再按 M 并按住 Shift 单击远处，建立圆轨道。\n也可以按 P 拖动发射粒子，或按 G 添加共动星系。",
+                "Press B to place a black hole, then M and Shift-click farther away for a circular orbit.\nOr launch particles with P or place galaxies with G.",
             )
             p.drawText(QRectF(40.0, h * 0.44, w - 80.0, 60.0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, hint)
 
         # 12. Scale bar & Active Spacetime Metric Badges
         self._draw_badges(p, pal, w)
+        if self._vector_preview is not None:
+            self._draw_vector_preview(p, pal)
         p.end()
 
+    @staticmethod
+    def _draw_arrow(p: QPainter, origin: tuple[float, float], tip: tuple[float, float],
+                    color: QColor, handle: bool = False) -> None:
+        start, end = QPointF(*origin), QPointF(*tip)
+        length = math.dist(origin, tip)
+        if length < 2:
+            return
+        along = (end - start) / length
+        normal = QPointF(-along.y(), along.x())
+        head = min(length, 13.0 if handle else 8.0)
+        base = end - along * head
+        p.setPen(QPen(color, 2.4 if handle else 1.7))
+        p.drawLine(start, base)
+        p.setBrush(color)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPolygon(QPolygonF([end, base + normal * (0.47 * head), base - normal * (0.47 * head)]))
+
+    def _vector_label(self, p: QPainter, pal: dict[str, str], tip: tuple[float, float],
+                      text: str, color: QColor, below: bool = False,
+                      avoid: QRectF | None = None) -> QRectF:
+        p.setFont(QFont("Consolas", 9, QFont.Weight.DemiBold))
+        width = p.fontMetrics().horizontalAdvance(text) + 14
+        height = p.fontMetrics().height() + 7
+        obj = self.get_selected_body() or self.get_selected_photon()
+        left = obj is not None and tip[0] < self.world_to_screen(obj.x, obj.y)[0] and tip[0] > width + 14
+        x = tip[0] - width - 9 if left or tip[0] + width + 14 >= self.width() else tip[0] + 9
+        y = tip[1] + 7 if below else tip[1] - height - 7
+        rect = QRectF(max(5, min(self.width() - width - 5, x)), max(50, min(self.height() - height - 5, y)), width, height)
+        if self.scope.isVisible() and rect.intersects(QRectF(self.scope.geometry())):
+            rect.moveBottom(self.scope.y() - 5)
+        if avoid is not None and rect.intersects(avoid.adjusted(-3, -3, 3, 3)):
+            if avoid.top() > 55 + height:
+                rect.moveBottom(avoid.top() - 5)
+            else:
+                rect.moveTop(avoid.bottom() + 5)
+        p.setPen(QPen(color, 1))
+        p.setBrush(QColor(pal["hud_bg"]))
+        p.drawRoundedRect(rect, 4, 4)
+        p.setPen(QColor(pal["text_main"]))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        return rect
+
+    def _draw_vector_preview(self, p: QPainter, pal: dict[str, str]) -> None:
+        target = self.get_selected_body() or self.get_selected_photon()
+        if target is None or self._vector_preview is None:
+            return
+        force = self._drag_mode == "rel_force"
+        color = QColor(pal["force_color" if force else "vel_color"])
+        x, y = self._vector_preview
+        cursor = self.world_to_screen(*self._drag_curr_w)
+        origin = self.world_to_screen(target.x, target.y)
+        length = math.dist(self._press_px, cursor)
+        if isinstance(target, RelativisticPhoton):
+            label = f"θ = {math.degrees(math.atan2(y, x)):+.1f}°"
+            tip = (origin[0] + 44 * x, origin[1] - 44 * y)
+        elif force:
+            label = f"F = {math.hypot(x, y):.5g}   Fx {x:+.5g}   Fy {y:+.5g}"
+            tip = self._force_handle_screen_pos(target, self._vector_preview)
+        else:
+            vx, vy = x / self.world.c, y / self.world.c
+            label = f"β = {math.hypot(vx, vy):.5g}   βx {vx:+.5g}   βy {vy:+.5g}"
+            tip = self._vel_handle_screen_pos(target, self._vector_preview) if x or y else None
+        if tip:
+            self._draw_arrow(p, origin, tip, color, handle=True)
+        if not self._vector_handle and length > 4.0:
+            p.setPen(QPen(color, 1.3, Qt.PenStyle.DotLine))
+            p.setBrush(color)
+            p.drawEllipse(QPointF(*self._press_px), 2.4, 2.4)
+            p.drawLine(QPointF(*self._press_px), QPointF(*cursor))
+        self._vector_label(p, pal, cursor, label, color, below=cursor[1] < 135)
+
     def _draw_selection_handles(self, p: QPainter, pal: dict[str, str]) -> None:
+        if self._vector_preview is not None:
+            return
         sel_b = self.get_selected_body()
         if sel_b is not None:
+            origin = self.world_to_screen(sel_b.x, sel_b.y)
             vh = self._vel_handle_screen_pos(sel_b)
-            if vh is not None:
-                x0, y0 = self.world_to_screen(sel_b.x, sel_b.y)
-                p.setPen(QPen(QColor(pal["selection"]), 2.0, Qt.PenStyle.DashLine))
-                p.drawLine(QPointF(x0, y0), QPointF(vh[0], vh[1]))
-                p.setBrush(QColor(pal["selection"]))
-                p.setPen(QPen(QColor("#020617"), 1.5))
-                p.drawEllipse(QPointF(vh[0], vh[1]), 6.0, 6.0)
-                p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-                p.setPen(QColor(pal["selection"]))
-                p.drawText(QPointF(vh[0] + 9.0, vh[1] + 4.0), f"β={sel_b.speed()/self.world.c:.3f}")
+            speed_label = None
+            if vh is not None and self.tool != "rel_force":
+                color = QColor(pal["vel_color"])
+                if sel_b.speed():
+                    self._draw_arrow(p, origin, vh, color, handle=True)
+                else:
+                    p.setPen(QPen(color, 1.5, Qt.PenStyle.DashLine))
+                    p.drawLine(QPointF(*origin), QPointF(*vh))
+                    p.setBrush(color)
+                    p.drawEllipse(QPointF(*vh), 5, 5)
+                speed_label = self._vector_label(p, pal, vh, f"β = {sel_b.speed()/self.world.c:.4g}", color)
+            if self.tool == "rel_force" or (self.tool == "select" and self.i18n.settings.get("showForces", True)):
+                fh = self._force_handle_screen_pos(sel_b)
+                if fh:
+                    color = QColor(pal["force_color"])
+                    self._draw_arrow(p, origin, fh, color, handle=True)
+                    self._vector_label(p, pal, fh, f"F = {math.hypot(sel_b.force_x, sel_b.force_y):.4g}",
+                                       color, below=True, avoid=speed_label)
         sel_ph = self.get_selected_photon()
-        if sel_ph is not None and not sel_ph.captured:
+        if sel_ph is not None and not sel_ph.captured and self.tool != "rel_force":
             x0, y0 = self.world_to_screen(sel_ph.x, sel_ph.y)
-            hx, hy = self._photon_handle_screen_pos(sel_ph)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(QColor(pal["selection"]), 2.0))
             p.drawEllipse(QPointF(x0, y0), 9.0, 9.0)
-            p.drawLine(QPointF(x0, y0), QPointF(hx, hy))
-            p.setBrush(QColor(pal["selection"]))
-            p.drawEllipse(QPointF(hx, hy), 5.0, 5.0)
+            self._draw_arrow(p, (x0, y0), self._photon_handle_screen_pos(sel_ph), QColor(pal["selection"]), handle=True)
 
     def _warp_point(self, wx: float, wy: float, bhs: list[RelativisticBody]) -> tuple[float, float]:
         """Visually deform spacetime grid toward massive Schwarzschild horizons."""
@@ -1615,7 +1842,7 @@ class RelativityViewport(QWidget):
         v_col = QColor(pal["vel_color"])
         for b in self.world.bodies:
             if (not b.alive or b.fixed or b.captured or b.decayed
-                    or (b is self.get_selected_body() and self.tool == "select" and not self.is_running_fn() and b.role != "galaxy")):
+                    or (b is self.get_selected_body() and self.tool in ("select", "rel_velocity") and not self.is_running_fn() and b.role != "galaxy")):
                 continue
             spd = b.speed()
             if spd < 0.02:
@@ -1625,8 +1852,17 @@ class RelativityViewport(QWidget):
             len_px = min(72.0, spd * scale)
             ux, uy = b.vx / spd, b.vy / spd
             x1, y1 = x0 + ux * len_px, y0 - uy * len_px
-            p.setPen(QPen(v_col, 1.8))
-            p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+            self._draw_arrow(p, (x0, y0), (x1, y1), v_col)
+
+    def _draw_rel_forces(self, p: QPainter, pal: dict[str, str]) -> None:
+        color = QColor(pal["force_color"])
+        selected = self.get_selected_body() if self.tool in ("select", "rel_force") and not self.is_running_fn() else None
+        for b in self.world.bodies:
+            if b is selected or not (b.force_x or b.force_y):
+                continue
+            tip = self._force_handle_screen_pos(b)
+            if tip is not None:
+                self._draw_arrow(p, self.world_to_screen(b.x, b.y), tip, color)
 
     def _draw_badges(self, p: QPainter, pal: dict[str, str], w: float) -> None:
         eff_mode = self.world.effective_physics_mode()
@@ -1671,6 +1907,8 @@ class RelativityViewport(QWidget):
         if not self.warning.isHidden():
             y_cur = self.warning.geometry().bottom() + 6
         for txt, c_hex in badges:
+            if self.i18n.active_theme == "blueprint":
+                c_hex = _LIGHT_ACCENTS.get(c_hex, c_hex)
             tw = p.fontMetrics().horizontalAdvance(txt) + 14.0
             rect = QRectF(w - 14.0 - tw, y_cur, tw, 20.0)
             p.setBrush(QColor(pal["hud_bg"]))

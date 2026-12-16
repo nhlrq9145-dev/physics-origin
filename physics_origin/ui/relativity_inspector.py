@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -91,6 +93,8 @@ _COLLISION_MODES: list[tuple[str, str, str]] = [
 class RelativityInspector(QFrame):
     """Two-tab docked inspector for Relativistic Bodies/Photons + Spacetime Metric, EM & Cosmology."""
 
+    editing_committed = Signal()
+
     def __init__(
         self,
         world: RelativisticWorld,
@@ -101,6 +105,7 @@ class RelativityInspector(QFrame):
         on_delete: Callable[[], None] | None = None,
         parent: QWidget | None = None,
         before_edit: Callable[[], None] | None = None,
+        on_tool: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("inspectorPane")
@@ -111,6 +116,7 @@ class RelativityInspector(QFrame):
         self.on_duplicate = on_duplicate
         self.on_delete = on_delete
         self.before_edit = before_edit or (lambda: None)
+        self.on_tool = on_tool
         self._running = False
         self._sel_kind: str | None = None
         self._sel_id: int | None = None
@@ -161,6 +167,11 @@ class RelativityInspector(QFrame):
             editor.installEventFilter(self)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if (event.type() == QEvent.Type.KeyPress and isinstance(obj, QAbstractSpinBox)
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            obj.interpretText()
+            self.editing_committed.emit()
+            return True
         if event.type() == QEvent.Type.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox)) and not obj.hasFocus():
             event.ignore()
             return True
@@ -591,6 +602,7 @@ class RelativityInspector(QFrame):
                 b.r_s = b.spin_a = 0.0
                 b.radius = 0.3
             if b.fixed or rk in ("galaxy", "electron"):
+                b.force_x = b.force_y = 0.0
                 b.spring_k = b.charge = b.proper_accel = b.decay_tau0 = 0.0
                 b.turnaround_dist = b.penrose_split_r = 0.0
                 b.collision_mode = "none"
@@ -723,6 +735,11 @@ class RelativityInspector(QFrame):
             prev = getattr(b, attr)
             if attr in ("vx", "vy"):
                 val *= self.world.c
+            elif attr in ("force_x", "force_y"):
+                limited_force = max(-1000.0, min(1000.0, val))
+                helper.setText(L("外力每个分量的范围为 −1000 至 1000，已调整。",
+                                 "Force components are limited to ±1000.") if limited_force != val else units)
+                val = limited_force
             setattr(b, attr, val)
             if attr == "r_s":
                 b.radius = max(0.2, val)
@@ -738,11 +755,17 @@ class RelativityInspector(QFrame):
                 b.turnaround_origin = (b.x, b.y)
                 b.turnaround_done = False
             if attr in ("x", "y", "vx", "vy", "rest_mass", "r_s", "spin_a"):
-                if attr in ("vx", "vy") and not b.newtonian_only and b.speed() >= self.world.c:
-                    scale = 0.99999 * self.world.c / b.speed()
+                requested = (b.vx, b.vy)
+                speed_limit = (5.0 if b.newtonian_only else 1.0) * self.world.c
+                if attr in ("vx", "vy") and b.speed() >= speed_limit:
+                    scale = (speed_limit if b.newtonian_only else 0.99999 * self.world.c) / b.speed()
                     b.vx *= scale
                     b.vy *= scale
                 self.world.sync_gr_state_from_cartesian(b)
+                if moving and attr in ("vx", "vy"):
+                    limited = math.dist(requested, (b.vx, b.vy)) > 1e-10
+                    helper.setText(L("已按模型速度上限调整，请查看上方实际分量。",
+                                     "Velocity adjusted to the model's speed limit.") if limited else units)
             rebuild = attr in ("spring_k", "proper_accel") and bool(prev) != bool(val)
             self._commit(rebuild=rebuild)
             if not rebuild:
@@ -763,16 +786,88 @@ class RelativityInspector(QFrame):
         elif b.role != "galaxy":
             mass = _dspin(b.rest_mass, 0.01, 500.0, 0.1, 4, lambda v: _upd("rest_mass", v))
             fm.addRow(L("静质量 m₀", "Rest mass m₀"), self._live_input("rest_mass", mass))
-        moving = not b.fixed and b.role != "galaxy"
+        moving = not b.fixed and b.role != "galaxy" and not b.captured and not b.decayed
         if moving:
-            limit = 5.0 if b.newtonian_only else 0.999999
-            for attr in ("vx", "vy"):
-                field = _dspin(getattr(b, attr) / self.world.c, -limit, limit, 0.05, 6, lambda v, key=attr: _upd(key, v))
-                fm.addRow(f"{attr}/c", self._live_input(attr, field))
+            def clear_vector(velocity: bool) -> None:
+                if not (b.speed() if velocity else b.force_x or b.force_y):
+                    return
+                self.before_edit()
+                if velocity:
+                    b.vx = b.vy = 0.0
+                    b.turnaround_origin = (b.x, b.y)
+                    b.turnaround_done = False
+                    self.world.sync_gr_state_from_cartesian(b)
+                else:
+                    b.force_x = b.force_y = 0.0
+                self._commit()
+                _sync_controls()
+
+            # Place vectors directly below the object name, above the live readouts.
+            vectors = QFrame()
+            vectors.setObjectName("cardBox")
+            grid = QGridLayout(vectors)
+            grid.setContentsMargins(8, 6, 8, 8)
+            grid.setSpacing(4)
+            cols = (L("拖动设置", "Drag"), "X", "Y", "")
+            for i, label in enumerate(cols):
+                heading = QLabel(label)
+                heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                heading.setObjectName("mutedLabel")
+                grid.addWidget(heading, 0, i)
+            for column in (1, 2):
+                grid.setColumnStretch(column, 1)
+
+            def vector_row(row: int, velocity: bool) -> None:
+                tool = "rel_velocity" if velocity else "rel_force"
+                label = L("速度 I", "Speed I") if velocity else L("外力 F", "Force F")
+                button = QPushButton(label)
+                button.setObjectName(tool)
+                button.setStyleSheet("padding: 4px 3px;")
+                button.setToolTip(L("点击后在画布空白处拖动，Shift 锁轴，Ctrl 微调。",
+                                    "Click here, then drag on the canvas. Shift locks an axis. Ctrl for precision."))
+                button.setEnabled(self.on_tool is not None)
+                if self.on_tool:
+                    button.clicked.connect(lambda: self.on_tool(tool))
+                grid.addWidget(button, row, 0)
+                keys = ("vx", "vy") if velocity else ("force_x", "force_y")
+                # Apply physical limits on commit. Applying them to the spinbox
+                # itself silently drops digits while typing (e.g. 1.2 becomes .2).
+                limit = 1e12
+                for column, key in enumerate(keys, start=1):
+                    value = getattr(b, key) / (self.world.c if velocity else 1.0)
+                    field = _dspin(value, -limit, limit, 0.01 if velocity else 0.001, 6,
+                                   lambda v, k=key: _upd(k, v))
+                    field.setObjectName(key)
+                    field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                    field.setMinimumWidth(60)
+                    field.setStyleSheet("padding: 3px 2px;")
+                    field.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    field.setAccessibleName(label + " " + cols[column])
+                    field.setToolTip(f"{key}/c" if velocity else f"F{cols[column].lower()}  ·  dp/dt")
+                    grid.addWidget(self._live_input(key, field), row, column)
+                reset = QPushButton(L("归零", "Zero"))
+                reset.setObjectName("clear_" + tool)
+                reset.setStyleSheet("padding: 4px 3px;")
+                reset.setToolTip(L("清零速度", "Zero velocity") if velocity else L("移除外力，保留独立推力", "Remove applied force, keep separate thrust"))
+                reset.clicked.connect(lambda: clear_vector(velocity))
+                grid.addWidget(reset, row, 3)
+
+            vector_row(1, True)
+            if b.can_apply_force() and (sr or gr):
+                vector_row(2, False)
+            units = L("速度以 c 为单位", "Speed in c")
+            if "force_x" in self._live_inputs:
+                local = gr and not b.newtonian_only
+                units += L(" · 外力按局部无旋参考系计算", " · Local force (ZAMO)") if local else L(" · 外力按实验室系计算", " · Lab force")
+            helper = QLabel(units)
+            helper.setWordWrap(True)
+            helper.setObjectName("mutedLabel")
+            grid.addWidget(helper, 3, 0, 1, 4)
+            self.prop_layout.insertWidget(1, vectors)
         probe = moving and b.role != "black_hole"
-        if probe and (sr or b.proper_accel):
-            fm.addRow(L("固有加速度 α", "Proper accel. α"), _dspin(b.proper_accel, -10.0, 10.0, 0.1, 3, lambda v: _upd("proper_accel", v)))
-        if probe and sr and b.proper_accel:
+        if probe and (sr or gr or b.proper_accel):
+            fm.addRow(L("推力 / 质量 α", "Thrust / mass α"), _dspin(b.proper_accel, -10.0, 10.0, 0.1, 3, lambda v: _upd("proper_accel", v)))
+        if probe and (sr or gr) and b.proper_accel:
             angle = math.degrees(math.atan2(b.proper_accel_dir[1], b.proper_accel_dir[0]))
 
             def _set_axis(degrees: float) -> None:

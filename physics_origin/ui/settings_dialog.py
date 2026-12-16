@@ -1,4 +1,4 @@
-"""Streamlined Native Qt 6 Preferences & Settings Dialog (7 Non-Redundant Unique Settings)."""
+"""Native Qt preferences for the active physics lab."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .theme import apply_win32_dark_titlebar
 
 
 class SettingsDialog(QDialog):
-    """Preferences dialog containing only settings NOT already on the main workspace."""
+    """Preferences dialog with per-lab themes."""
 
     def __init__(
         self,
@@ -73,6 +73,13 @@ class SettingsDialog(QDialog):
         self.cmb_lang.currentIndexChanged.connect(self._on_lang_changed)
         form1.addRow(self.lbl_lang, self.cmb_lang)
 
+        self.lbl_theme = QLabel()
+        self.cmb_theme = QComboBox()
+        for name in ("obsidian", "cosmos", "blueprint"):
+            self.cmb_theme.addItem("", name)
+        self.cmb_theme.currentIndexChanged.connect(self._on_theme_changed)
+        form1.addRow(self.lbl_theme, self.cmb_theme)
+
         self.lbl_scale = QLabel()
         self.cmb_scale = QComboBox()
         self.cmb_scale.addItem("", "compact")
@@ -95,6 +102,7 @@ class SettingsDialog(QDialog):
         c2_lay.addWidget(self.lbl_sec2)
 
         form2 = QFormLayout()
+        self.vector_form = form2
         form2.setSpacing(8)
         form2.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
@@ -190,6 +198,9 @@ class SettingsDialog(QDialog):
     def sync_from_settings(self) -> None:
         self._suppress = True
         s = self.i18n.settings
+        self.cmb_theme.setCurrentIndex(self.cmb_theme.findData(self.i18n.active_theme))
+        for label in (self.lbl_vel, self.lbl_force):
+            self.vector_form.setRowVisible(label, self.i18n.active_realm == "classical")
         idx = self.cmb_lang.findData(s.get("lang", "zh-CN"))
         if idx >= 0:
             self.cmb_lang.setCurrentIndex(idx)
@@ -219,18 +230,23 @@ class SettingsDialog(QDialog):
         self.lbl_title.setText(L("软件设置与偏好", "Preferences & Settings"))
         self.lbl_sub.setText(
             L(
-                "所有更改均立即生效并自动保存。主题与画布显示开关可直接从主工具栏一键切换。",
-                "All changes apply live and persist automatically. Theme & canvas toggles live directly on the main topbar.",
+                "更改立即生效。经典物理和相对论分别记住各自的主题。",
+                "Changes apply immediately. Each lab remembers its own theme.",
             )
         )
-        self.lbl_sec1.setText(L("语言与界面缩放", "LANGUAGE & INTERFACE SCALE"))
+        self.lbl_sec1.setText(L("语言与外观", "LANGUAGE & APPEARANCE"))
         self.lbl_lang.setText(L("界面显示语言", "Display Language"))
+        self.lbl_theme.setText(L("当前模式主题", "Lab theme"))
+        self.cmb_theme.setItemText(0, L("暗夜", "Obsidian"))
+        self.cmb_theme.setItemText(1, L("深空", "Cosmos"))
+        self.cmb_theme.setItemText(2, L("蓝图", "Blueprint"))
         self.lbl_scale.setText(L("界面字体密度", "UI Font Scale"))
         self.cmb_scale.setItemText(0, L("紧凑模式 (90%)", "Compact (90%)"))
         self.cmb_scale.setItemText(1, L("标准默认 (100%)", "Standard (100%)"))
         self.cmb_scale.setItemText(2, L("舒适放大 (115%)", "Comfortable (115%)"))
 
-        self.lbl_sec2.setText(L("矢量箭头与轨迹几何", "VECTORS & MOTION TRAILS"))
+        self.lbl_sec2.setText(L("运动轨迹", "MOTION TRAILS") if self.i18n.active_realm == "relativity"
+                              else L("矢量箭头与轨迹几何", "VECTORS & MOTION TRAILS"))
         self.lbl_vel.setText(L("速度矢量长度比例", "Velocity Arrow Scale"))
         self.lbl_force.setText(L("受力矢量长度比例", "Force Arrow Scale"))
         self.lbl_trail.setText(L("运动轨迹采样点数", "Motion Trail Length"))
@@ -263,6 +279,11 @@ class SettingsDialog(QDialog):
             return
         self.i18n.settings["lang"] = self.cmb_lang.currentData()
         self._emit_change()
+
+    def _on_theme_changed(self, index: int) -> None:
+        if not self._suppress and index >= 0:
+            self.i18n.set_active_theme(self.cmb_theme.itemData(index))
+            self._emit_change()
 
     def _on_scale_changed(self) -> None:
         if self._suppress:

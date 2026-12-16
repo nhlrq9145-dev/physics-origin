@@ -899,7 +899,10 @@ class SettingsAndI18n:
             pass
 
     def reset_defaults(self) -> None:
-        self.settings = dict(DEFAULT_SETTINGS)
+        # Preferences must not route the transport and theme to a hidden world.
+        realm = self.active_realm
+        self.settings = dict(DEFAULT_SETTINGS, realm=realm)
+        self.settings["theme"] = self.active_theme
         self.save()
 
     def translate_world_entities(self, world: Any) -> None:
