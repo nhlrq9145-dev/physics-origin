@@ -68,3 +68,33 @@ v2.2.0 中的狭义相对论粒子直接按单位质量动量推进，避免接�
 | 高偏心双黑洞引力波圆化 | 完整 `1.0×` 2.5PN Damour–Deruelle / Iyer–Will 辐射反应 | 偏心率 $e: 0.372 \to 0.000$ 平滑圆化并合 |
 | 康普顿光子-电子散射 | $E_\gamma' = \frac{E_\gamma}{1+(E_\gamma/m_ec^2)(1-\cos\theta)}$ 与四维动量守恒 | $60^\circ/90^\circ/150^\circ$ 波长 `(630.0, 840.0, 1203.7) nm`，$\Delta E = 0.0$ |
 | 闭合宇宙大坍缩 & 德西特暴胀 | 二阶弯曲 FLRW 峰值 $a_{\max}=\frac{\Omega_m}{\Omega_m-1}$ 与指数解 $a_0e^{H_0t}$ | $a_{\max}=1.7143$（精确 $1.7143$）；暴胀 $a(9\text{ Gyr})=0.75973$（精确 $0.75973$） |
+
+---
+
+## v3.0.0 纯原生 Rust + WebGPU 引擎解析公式审计与性能基准
+
+自 **v3.0.0**（`physics-origin-rs/`）起，全部核心求解器以双精度 `f64` 纯 Rust 重写，并新增完整二维含时量子力学引擎。可在本地一键复现全部 14 组自动化测试与解析对标：
+
+```bash
+cd physics-origin-rs
+cargo test --release --workspace -- --nocapture
+```
+
+### 量子力学 13 项解析公式审计与实时帧率基准（`crates/quantum-core/tests/audit_quantum.rs`）
+
+| 审计编号与项目 | 精确解析公式 / 物理基准 | 实测误差 / 性能结果 |
+| :--- | :--- | :--- |
+| **1. 幺正性守恒（周期 & 硬壁）** | $\|\psi(t)\|^2 \equiv 1$ | $5.97\times 10^{-14}$ / $5.91\times 10^{-14}$ |
+| **2. 自由高斯波包色散** | $\langle x\rangle = x_0 + v_g t$, $\sigma(t)=\sigma_0\sqrt{1+(\frac{\hbar t}{2m\sigma_0^2})^2}$ | $\langle x\rangle$: $2.64\times 10^{-14}$；$\sigma(t)$: $4.00\times 10^{-14}$；$\Delta E$: $7.99\times 10^{-15}$ |
+| **3a. 二维谐振子相干态** | $\langle x(t)\rangle = A\cos\omega t$, $\sigma(t)=\text{const}$ | $\langle x\rangle$: $1.01\times 10^{-6}$；$\sigma$: $2.30\times 10^{-7}$；$\langle H\rangle$: $2.96\times 10^{-6}$ |
+| **3b. 虚时演化基态能 $E_0$** | $E_0 = \frac{1}{2}\hbar(\omega_x+\omega_y) = 1.30000000$ | 实测 `1.30000011`（误差 $1.15\times 10^{-7}$） |
+| **4. 埃伦费斯特定理（线性势场）** | $\frac{d\langle p\rangle}{dt}=F$, $\langle x(t)\rangle=\frac{F}{2m}t^2$ | $\langle p\rangle$: $1.49\times 10^{-10}$；$\langle x\rangle$: $6.38\times 10^{-9}$ |
+| **5. 量子隧穿（$E < V_0$）** | 精确 1D 传输矩阵动量加权积分 $T=0.1916$ | 实测 $T=0.1818$（偏差 $0.0098$，模 `1.000000`） |
+| **6. 杨氏双缝量子干涉** | 中央主极大 + 旁瓣暗/亮纹 + 严格上下对称 | 对比度 $17\times$；对称误差 $5.44\times 10^{-14}$ |
+| **7. 概率流 $\vec{J}$ & 波恩坍缩** | $\vec{J}/\rho = \frac{\hbar}{m}\vec{k}=(3.5,-1.2)$ + 归一化坍缩 | $J_x/\rho$ 相对误差 $6.90\times 10^{-3}$；$J_y/\rho$ 相对误差 $2.44\times 10^{-4}$ |
+| **8. 磁场量子回旋 & 最低朗道能级** | $R_c=v/\omega_c$；$E_0=\frac{1}{2}\hbar\omega_c=1.00000000$ | 轨道位置误差 $1.49\times 10^{-6}$；朗道 $E_0$ 误差 $3.20\times 10^{-7}$ |
+| **9. 阿哈罗诺夫-玻姆双缝相位** | 管外 $B\equiv 0$；$\Phi=0.5\Phi_0$ 中心相消、$1.0\Phi_0$ 复原 | $I(0.5\Phi_0)/I(0)=0.019$（抑制 53×）；周期误差 $1.03\times 10^{-3}$ |
+| **10. 泡利自旋-1/2 拉莫尔 & 施特恩-格拉赫** | $\langle S_x\rangle=\frac{\hbar}{2}\cos\omega_L t$；上下对称分束 | 拉莫尔误差 $6.33\times 10^{-15}$；SG 上下对称误差 $5.28\times 10^{-14}$ |
+| **11. 正交多本征态 & 双势阱劈裂** | 2D QHO `[0.95, 1.75, 2.05, 2.55]`；双势阱 $\Delta E$ | 最大误差 $3.76\times 10^{-5}$；双势阱 $\Delta E = 0.02365$ |
+| **12. BEC 非线性守恒 & AC 驱动** | $E_{\mathrm{GP}}=\text{const}$；$\langle p_x(t)\rangle=\frac{F_0}{\omega}\sin\omega t$ | $\Delta E_{\mathrm{GP}}=3.59\times 10^{-7}$；AC 动量误差 $1.30\times 10^{-7}$ |
+| **13. 预计算传播子实时性能基准** | 6 子步 `f64` 2D FFT + 全谱期望值 + 关键帧 | `128²`: **3.28 ms/帧 (~305 FPS)**；`256²`: **14.55 ms/帧 (~69 FPS)** |

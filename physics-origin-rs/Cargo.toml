@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/physics-core",
+    "crates/relativity-core",
+    "crates/quantum-core",
+    "crates/physics-app",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

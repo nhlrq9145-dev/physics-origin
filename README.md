@@ -2,138 +2,96 @@
   <img src="assets/icon.png" width="128" height="128" alt="Physics Origin Icon" />
 </p>
 
-<h1 align="center">Physics Origin</h1>
+<h1 align="center">Physics Origin RS v3.0.0</h1>
 
 <p align="center">
-  <strong>纯原生跨学科经典物理 & 大尺度相对论仿真引擎与 2D CAD 桌面实验室（零浏览器 / 零 Electron / 零 HTML）</strong><br/>
-  <em>Pure Native Classical & Relativistic Physics Simulation Engine & 2D CAD Desktop Studio — Python + Qt 6 (PySide6) + NumPy</em>
+  <strong>纯原生 Rust + WebGPU 高精度跨学科物理仿真引擎与 2D CAD 桌面实验室（经典力学 · 相对论 · 量子力学）</strong><br/>
+  <em>Pure Native Rust + WebGPU Real-Time Physics Simulation Engine & Desktop Studio — Classical · Relativity · Quantum Mechanics</em>
 </p>
 
 ---
 
-## 核心架构特性 (Pure Native Architecture)
+## v3.0.0 核心特性 (Highlights)
 
-- **100% 纯原生桌面软件**：完全基于 **Python 3.13 + Qt 6 (`PySide6`) + NumPy** 编写，底层采用原生 `QPainter` 渲染管线与操作系统窗口框架（支持 Windows 10/11 原生暗色标题栏），**彻底移除 Electron、Chromium、HTML 与 JavaScript**，打包为独立绿色单文件 `Physics Origin.exe`，双击即运行。
-- **严守守恒律的理想无损默认态**：所有新建对象默认处于严格理想无损状态（恢复系数 $e = 1.0$，静/动摩擦 $\mu_s = \mu_k = 0$，空气阻力与弹簧阻尼为 $0$），严格遵循机械能守恒、线动量守恒与角动量守恒；同时也支持按需配置真实摩擦热耗散、焦耳热与流体阻力。
-- **高精度辛几何数值求解器**：
-  - **Velocity-Verlet + SHAKE/RATTLE** 全约束投影求解（默认 **3600 Hz**，支持最高 7200 Hz）；
-  - **Boris 能量守恒回旋旋转积分器**（精准求解正交 $E \perp B$、非均匀磁场 $\nabla B$ 漂移、科里奥利力与马格努斯升力，确保洛伦兹力绝对不做功）；
-  - 精确解析 **Sutherland–Hodgman / 圆弓形阿基米德静浮力与稳心扶正力矩**；
-  - 解析指数积分 **法拉第-安培单/双导体棒与电容器电磁轨道炮回路**；
-  - **NumPy 向量化** $C^1$ 移位力 **Lennard-Jones 12-6 分子动力学** 与 **二维相干波干涉场**；
-  - 严格解析 **几何光学引擎**（斯涅尔折射、菲涅耳反射率、全反射临界角、7 波长柯西色散、球面凹凸透镜与球面凹面镜）。
-- **双物理体系一键切换（经典物理 48 模型 ⇄ 大尺度相对论 22 模型 · 共计 70 个模型）**：
-  - **经典物理模式（8 大专题 · 48 个模型）**：覆盖几何光学、热学与气体动理论、机械波与声学多普勒、有界电磁场与等离子体、传送带与流体空动、动量碰撞与变质量火箭、曲线轨道与刚体机构、天体万有引力与非惯性系（默认 **Obsidian 暗夜工程** 主题）；
-  - **相对论物理模式（4 大专题 · 22 个大尺度模型）**：基于 RK4 史瓦西类时/类光测地线、夏皮罗坐标光速延迟、克尔旋转黑洞精确度规（2M 能层参考系拖拽与彭罗斯负能裂变获能）、强场 Zoom-Whirl 涡旋轨道、Peters–Mathews 2.5PN 引力波旋进与偏心圆化、爱因斯坦速度叠加与探照灯光行差、宇宙线 μ子固有时衰变、康普顿光子-电子散射、相对论胡克弹簧振子、同步加速器、高能对撞机静质量生成、1g 林德勒星舰，以及含空间曲率 $k$ 的二阶 FLRW 宇宙学（$\Lambda$CDM 膨胀、闭合大坍缩宇宙蓝移、德西特指数暴胀，默认 **Cosmos 深空视界** 主题）。
-- **三套专属主题自由切换与中英双语即时切换**：
-  - 17 种经典 CAD 工具 + 15 种相对论工具、悬浮三模式示波器、时间轴回放、原生 `.phso` 工程文件读写与高清 PNG 截图（`F12`）；
-  - **Cosmos 深空视界（相对论默认）/ Obsidian 暗夜工程（经典默认）/ Blueprint 工程蓝图（浅色）** 三套主题在任意模式下均可自由切换 + **简体中文 / English** 一键热切换。
+- **100% 纯原生 Rust + WebGPU (`wgpu` / `egui`) 桌面软件**：
+  - 零浏览器、零 Electron、零 Python 运行时依赖，编译为 **~10.7 MB 独立单文件 `Physics-Origin-RS.exe`**，双击即用。
+  - 所有波场、弯曲时空度规、引力波应变、宇宙学膨胀与复波函数均通过 **自定义 WGSL GPU 着色器** 逐像素实时渲染。
+- **三大物理体系一键切换（经典力学 · 相对论 · 量子力学）**：
+  - **经典力学 (`physics-core`)**：自动 **4 阶 Yoshida 辛几何积分器** + 最高 **14,400 Hz** Velocity-Verlet / SHAKE / RATTLE 约束投影 + Boris 磁场回旋积分 + 精确阿基米德静浮力 + 7 波长柯西色散几何光学；支持风洞/粘滞场（精确伯努利解析 ODE）、中心引力/谐振场、恒温热壁、正多边形/三棱镜、滑轮/焊接/齿轮约束、粒子发射器、12 分子气体点阵、吸收板、光电门与实时场强探针。
+  - **狭义/广义相对论与宇宙学 (`relativity-core`)**：自适应 **5 阶 Dormand–Prince `DOPRI5`**（`rtol = 1e-13, atol = 1e-14`）求解史瓦西/克尔测地线、能层参考系拖拽、彭罗斯裂变获能、完整 2.5PN 双黑洞引力波旋进、二阶弯曲 FLRW 宇宙学；支持局部相对论电磁场区（16× 边界微步长）、7 束平行光子束阵列与实时度规/红移探针。
+  - **量子力学 (`quantum-core`)**：纯 Rust `f64` 2D FFT **二阶 Strang 分裂算符含时泡利-薛定谔 / 格罗斯-皮塔耶夫斯基（BEC）方程求解器**，预计算复相位传播子实现 **`128² ≈ 305 FPS` / `256² ≈ 69 FPS`** 实时演化：
+    - 高斯波包（按 `I` 拖拽波矢 $\vec{k}$）、二维厄米-高斯本征态、双缝/多缝衍射挡板、量子隧穿势垒、二维谐振子势阱、对称双势阱（隧穿能级劈裂）、库仑原子核势、圆形量子点、匀强斜坡势、二维周期晶格；
+    - **匀强磁场规范势 $B_z$**（量子回旋 & 最低朗道能级 $E_0=\frac{1}{2}\hbar\omega_c$）、**阿哈罗诺夫-玻姆（Aharonov-Bohm）磁通螺线管**（严格幺正 Peierls 规范相位，管外 $B\equiv 0$）、**双分量泡利自旋-1/2**（精确 $SU(2)$ 拉莫尔进动 & **施特恩-格拉赫梯度磁体分束**）、**BEC 非线性 $g|\psi|^2$** 与 **含时 AC 驱动**；
+    - **格拉姆-施密特正交虚时多本征态求解器**（一键求 `|0>`~`|5>` 与精确能谱）、**波恩规则投影测量坍缩**、**5 种实时 WGSL 渲染视图**（复相位色轮 / 概率密度 $|\psi|^2$ / 实部波面 $\operatorname{Re}\psi$ / 实时动量空间 $|\tilde{\psi}(k_x,k_y)|^2$ / 自旋极化 $S_z$）、**规范不变概率流矢量场 $\vec{J}(x,y)$**、**1D 截面示波器（$|\psi(x,0)|^2 + V(x,0) + E$）** 与 **时间轴关键帧回放**。
+- **空白自由沙盒 + 本地自建模型库 + 12 套持久化视觉主题**：
+  - 移除全部内置固定预设，启动即进入纯净空白画布；按 `Ctrl+S` 即可将自建的经典/相对论/量子实验存入本地 **我的自建模型库**（`%APPDATA%\Physics Origin RS\models\`），支持分类筛选、重命名、一键切换与 `.phso` 文件导入/导出。
+  - 内置 **12 套主题**（默认深色 `A 极简纯黑` / 默认浅色 `F 瑞士纯白` + 4 套精选配色 `G/I/K/M` + 6 套总改级主题 `T1 CRT 示波器 / T2 复古 95 / T3 漫画赛璐璐 / T4 NERV 战术 / T5 辉光管黄铜 / T6 液态玻璃`），主题、中英语言与网格吸附偏好自动持久化保存（`settings.json`）。
+  - 完整工作流快捷键：`Ctrl+Z / Ctrl+Y` 撤销重做、`Ctrl+D` 复制、`G` 网格吸附（`Shift` 临时跳过）、`Delete / Backspace` 删除、画布右键菜单删除、右侧场景元件清单一键管理。
 
 ---
 
-## 快速使用 (Quick Start)
+## 实机 WebGPU 渲染预览 (Live GPU Captures)
 
-### 方式一：直接运行独立 Windows 可执行文件（推荐）
-前往本仓库 **[Releases](https://github.com/nhlrq9145-dev/physics-origin/releases/latest)** 页面下载 **`Physics-Origin.exe`**，双击即可启动，无需安装 Python。
+<p align="center">
+  <img src="docs/quantum-tunneling-1d.png" width="88%" alt="Quantum Tunneling with Probability Current J(x,y) and 1D Cross-Section Oscilloscope" />
+</p>
+<p align="center"><em>量子隧穿（E &lt; V₀）：实时 WebGPU 复相位色轮 + 规范不变概率流矢量场 J(x,y) + 1D 截面示波器（V(x,0)、总能 E 与透射峰）+ 时间轴回放</em></p>
 
-### v2.2.0 相对论实验室
+<p align="center">
+  <img src="docs/quantum-double-slit-light.png" width="88%" alt="Young's Double-Slit Interference in Swiss White Light Theme" />
+</p>
+<p align="center"><em>杨氏双缝量子干涉（瑞士纯白浅色主题）：实时衍射波前 + 远场干涉探测屏累积条纹曲线 + 概率流矢量场</em></p>
 
-点击「运行仿真」或按空格，查看底部时间和进度条。空场景会提供「运行轨道示例」入口。单个固定黑洞不会自行移动，可以按提示添加绕行恒星。遇到不兼容的搭建方式，时间轴上方会说明原因和可用操作。
+---
 
-右上角的「暗夜」「深空」「蓝图」可以在仿真过程中直接切换。两个物理模式分别记住主题，恢复默认设置会保留当前模式。
+## 快速开始 (Quick Start)
 
-下载 [克尔双向圆轨道示例](https://github.com/nhlrq9145-dev/physics-origin/releases/latest/download/kerr-orbits.phso)，在程序里点击「打开」并按空格运行。橙色探测器沿内圈顺行，青色探测器沿外圈逆行。源码包中也包含 [示例工程](examples/kerr-orbits.phso)。
+### 方式一：直接下载 Windows 独立可执行文件（推荐）
+前往 **[Releases](https://github.com/nhlrq9145-dev/physics-origin/releases/latest)** 页面下载 **`Physics-Origin-RS.exe`**（约 10.7 MB，零依赖），双击即可启动。
 
-![克尔黑洞周围的顺行与逆行轨道](docs/kerr-orbits.png)
-
-### 方式二：从源码运行（开发者）
+### 方式二：从源码编译与验证（Rust 1.80+）
 ```bash
 git clone https://github.com/nhlrq9145-dev/physics-origin.git
-cd physics-origin
-pip install -r requirements.txt
-python -m physics_origin.main
-```
+cd physics-origin/physics-origin-rs
 
-### 从空白场景搭建相对论实验
+# 运行全工作区解析物理公式验证与基准测试（经典 + 相对论 + 量子 + 持久化存储）
+cargo test --release --workspace
 
-切换到「相对论」后点击「新建」。默认按场景中的对象选择物理模型。右侧「场景与参数」可查看对象列表、手动选模型或调时间倍率。
-
-| 实验 | 搭建方法 |
-| --- | --- |
-| 恒力下的粒子 | 按 `P` 在空白处放置粒子。右侧「速度」输入 X = 0.4、Y = 0，「外力」输入 X = 0、Y = 0.05，按回车后按空格。粒子向右运动并向上偏转。 |
-| 黑洞圆轨道 | 按 `B` 单击放置黑洞，按 `M` 后按住 `Shift`，在距黑洞约 6 个史瓦西半径处单击。也可以选中恒星，在右侧切换顺时针或逆时针。按 `R` 可放置旋转黑洞。 |
-| 双黑洞旋进 | 在空白画布用 `B` 分别单击两次，建议两个中心相距约 7 个默认黑洞半径。点击右侧「设置双黑洞绕转初速」，再运行。若要自定初速，直接拖动发射两个动态黑洞。 |
-| 引力透镜 | 放置一个黑洞后，按 `O` 从左向右拖动。按住 `Shift` 可一次发射 5 条平行光线。 |
-| 高速碰撞与散射 | 在新的空白画布上按 `P`，相向拖出两个粒子。也可按 `E` 放置靶电子，再按 `O` 向它发射光子。 |
-| 宇宙膨胀 | 在新的空白画布上按 `G`，按住 `Shift` 在原点外单击生成一圈星系。在「场景与参数」中切换宇宙学参数。 |
-
-按 `空格` 运行或暂停，按 `.` 单步，按 `Shift+R` 回到初态。按 `V` 选中对象后，拖动本体可移位，拖动箭头端点可调初速或光线方向。右键平移、滚轮缩放会固定镜头，`Home` 恢复自动取景。
-
-**调整速度和外力**
-
-- 按 `I` 设置速度，按 `F` 施加恒力。可以从物体上拖出箭头，也可选中物体后从空白处拖动。拖动时按住 `Shift` 锁定水平或竖直方向，按住 `Ctrl` 微调，按 `Esc` 取消。双击物体清除当前工具对应的向量。
-- 在右侧「对象属性」中可直接输入 X、Y 分量，回车确认。速度以光速为单位，超限时显示实际采用的分量。两行分别有「归零」按钮，清除外力会保留独立的推力设置。
-- 恒力作用于狭义相对论中的可动粒子、星舰或单黑洞周围的测试天体。狭义相对论采用实验室系的动量变化率，单黑洞采用局部无旋参考系的动量变化率。光子只能调整方向。固定物体、黑洞和共动星系不接受恒力。
-
-单击查看、调时间倍率和回放会保留初态。暂停后修改物理参数或增删对象会把当前帧设为新初态，可按 `Ctrl+Z` 撤销。回放到中间帧再继续运行会从此处分支。保存的 `.phso` 保留当前状态和回初态所需的数据，轨迹与逐帧历史只保留在本次会话中。
-
-**模型边界**　单黑洞模型使用赤道面坐标速度，显示的 `dt/dτ` 包含引力时间膨胀。近场圆轨道可能不稳定。双黑洞采用忽略自旋的后牛顿近似，近距高速时限制非物理速度，并合演示假设质量损失 5%。FLRW 使用 Gpc 和 Gyr 时，光速约为 0.3066 Gpc/Gyr。星系颜色表示退行速度比 `Hd/c`，不能直接当作光谱红移。数值演示在坍缩到 `a = 0.08` 或膨胀到 `a = 10⁹` 时停止。
-
-### 物理公式对标与 70 模型全量解析验证（经典 48 + 相对论 22）
-完整的解析公式对标记录与复现说明见 [物理公式对标结果](docs/physics-benchmark-results.md)，也可直接在本地一键复现全部自动化校验：
-```bash
-python tests/verify_physics.py
-python tests/audit_all_48_models.py
-python tests/audit_relativity.py
-python -m unittest discover -s tests
-```
-
-### 本地打包单文件 `Physics Origin.exe`
-```bash
-python build_win.py
-# 输出位于 dist/Physics Origin.exe
+# 编译独立 Release 可执行文件
+cargo build --release --workspace
+# 输出位于 physics-origin-rs/target/release/Physics-Origin-RS.exe
 ```
 
 ---
 
-## 项目目录结构 (Project Structure)
+## 核心解析公式验证摘要（`cargo test --release --workspace` 14/14 全部通过）
+
+完整的多版本对标记录见 [docs/physics-benchmark-results.md](docs/physics-benchmark-results.md)。
+
+| 物理体系 | 关键解析公式 / 定律基准 | 实测精度 / 性能 |
+| :--- | :--- | :--- |
+| **经典力学** (`physics-core`) | 48 项经典力学/电磁/光学/热学模型 + 伯努利风洞解析 ODE + 恒温热壁 + 中心 $1/r^2$ 开普勒轨道 | 伯努利速度误差 $7.11\times 10^{-15}$，机械能守恒 $10^{-12}\text{–}10^{-15}$ |
+| **相对论** (`relativity-core`) | 23 项 SR/GR/2.5PN GW/FLRW 模型 + 局部电磁场 16× 边界微步 + 度规红移探针 | `DOPRI5` 质量壳 $10^{-14}$，克尔/史瓦西与局部 EM 误差 $10^{-6}\text{–}10^{-14}$ |
+| **量子力学** (`quantum-core`) | 幺正性 $\|\psi\|^2\equiv 1$、自由高斯波包色散、谐振子相干态、虚时基态/激发态 $E_0\dots E_3$、埃伦费斯特定理、量子隧穿传输矩阵、杨氏双缝、磁场回旋 & 最低朗道能级、阿哈罗诺夫-玻姆半磁通反转、泡利自旋 $SU(2)$ 拉莫尔进动 & 施特恩-格拉赫分束、BEC 能量守恒 & AC 驱动 | 幺正误差 $5.9\times 10^{-14}$；拉莫尔 $6.3\times 10^{-15}$；回旋 $1.5\times 10^{-6}$；朗道 $E_0$ $3.2\times 10^{-7}$；AB 中心抑制 53×；`128² ≈ 305 FPS` / `256² ≈ 69 FPS` |
+
+---
+
+## 仓库目录结构 (Project Structure)
 
 ```text
 physics-origin/
-├── assets/                          # 应用图标 (icon.ico / icon.png / icon-64.png)
-├── physics_origin/
-│   ├── main.py                      # 原生 Qt 6 桌面入口与命令行参数处理
-│   ├── core/                        # 纯 Python + NumPy 物理与光学求解引擎
-│   │   ├── vec2.py                  # 二维矢量与精确多边形质心/转动惯量
-│   │   ├── body.py                  # 7 种刚体几何、9 种材质预设、光学/电磁/波动属性
-│   │   ├── fields.py                # 有界匀强/梯度/高频交变电磁场区
-│   │   ├── optics.py                # 几何光学光线追踪（斯涅尔/菲涅耳/柯西色散/球面透镜）
-│   │   ├── collision.py             # 解析圆弧/SAT/圆形碰撞与传送带划痕摩擦求解器
-│   │   ├── constraints.py           # 7 种完整与力约束（Pin/Rod/Rope/Spring/Pulley/Prismatic/Weld/Gear）
-│   │   └── world.py                 # Velocity-Verlet + SHAKE/RATTLE + Boris + LJ + 浮力主求解器
-│   ├── presets/
-│   │   └── templates.py             # 8 大类 48 个经典物理模型预设
-│   ├── relativity/                  # 大尺度狭义/广义相对论与宇宙学引擎
-│   │   ├── world.py                 # 史瓦西/克尔测地线、2.5PN 引力波、康普顿/μ子/弹簧与弯曲 FLRW 求解器
-│   │   └── presets.py               # 4 大类 22 个相对论与宇宙学模型预设
-│   └── ui/                          # 纯原生 Qt 6 (PySide6) CAD 界面
-│       ├── i18n.py                  # 中英双语词典与 JSON 持久化设置
-│       ├── theme.py                 # Cosmos/Obsidian/Blueprint 三套 QSS 主题与 Win32 暗色标题栏
-│       ├── viewport.py              # 经典物理 QPainter 2D CAD 视口与 17 种交互工具
-│       ├── relativity_viewport.py   # 弯曲时空 QPainter 视口（克尔能层、引力波、哈勃球、弹簧、μ子标尺）
-│       ├── oscilloscope.py          # 悬浮三模式实时物理遥测示波器
-│       ├── inspector.py             # 经典物理属性检视器与全局力场面板
-│       ├── relativity_inspector.py  # 相对论四维遥测、黑洞自旋与宇宙学参数检视器
-│       ├── settings_dialog.py       # 精简设置弹窗（7 项非重复高级偏好）
-│       └── main_window.py           # 主窗口、双体系切换栏、时间轴回放与快捷键管理
-├── tests/
-│   ├── verify_physics.py            # 24 项解析物理公式证明 + 48 经典模型稳态/双语自动化测试
-│   ├── audit_all_48_models.py       # 48 经典物理模型逐一解析公式审计
-│   └── audit_relativity.py          # 22 相对论模型逐一解析公式审计与零中文残留校验
-├── build_win.py                     # PyInstaller 单文件打包脚本（剔除 WebEngine 冗余模块）
-├── requirements.txt
-├── pyproject.toml
-└── .github/workflows/release.yml    # GitHub Actions 自动测试、编译与发布 Release 工作流
+├── assets/                                # 应用图标 (icon.png / icon.ico / icon-64.png)
+├── docs/                                  # 渲染预览截图与解析公式基准报告
+├── examples/                              # 示例 .phso 工程文件
+├── physics-origin-rs/                     # ★ v3.0.0 主工程（纯原生 Rust + WebGPU 工作区）
+│   ├── Cargo.toml
+│   └── crates/
+│       ├── physics-core/                  # 经典力学/电磁/光学/热学/波动 f64 求解引擎与审计测试
+│       ├── relativity-core/               # 狭义/广义相对论与 FLRW 宇宙学 DOPRI5 引擎与审计测试
+│       ├── quantum-core/                  # 2D FFT 泡利-薛定谔/GPE 量子引擎与 13 项解析审计测试
+│       └── physics-app/                   # 原生 WebGPU 桌面工作台（WGSL 着色器 / 12 主题 / 模型库）
+├── physics_origin/ & tests/               # 历史 v2.2.0 Python/Qt 6 版本归档参考
+└── .github/workflows/release.yml          # GitHub Actions Rust 自动化测试、编译与发布工作流
 ```
 
 ---

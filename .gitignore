@@ -13,6 +13,12 @@ build/
 dist/
 *.spec
 
+# Rust / Cargo build outputs (release executables are published via GitHub Releases)
+target/
+physics-origin-rs/target/
+**/*.rs.bk
+*.prev_*.exe
+
 # Archived legacy Electron backup (local only, excluded from Git)
 legacy-electron/
 
