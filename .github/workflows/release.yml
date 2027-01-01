@@ -12,9 +12,6 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: physics-origin-rs
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,8 +21,6 @@ jobs:
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: physics-origin-rs -> target
 
       - name: Run full workspace unit & analytical physics formula audits
         run: cargo test --release --workspace -- --nocapture
@@ -37,7 +32,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Physics-Origin-RS-Windows-x64
-          path: physics-origin-rs/target/release/Physics-Origin-RS.exe
+          path: target/release/Physics-Origin-RS.exe
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -46,6 +41,6 @@ jobs:
           name: Physics Origin RS ${{ github.ref_name }}
           fail_on_unmatched_files: true
           files: |
-            physics-origin-rs/target/release/Physics-Origin-RS.exe
+            target/release/Physics-Origin-RS.exe
             examples/kerr-orbits.phso
           generate_release_notes: true

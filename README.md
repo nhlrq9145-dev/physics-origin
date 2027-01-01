@@ -52,14 +52,14 @@
 ### 方式二：从源码编译与验证（Rust 1.80+）
 ```bash
 git clone https://github.com/nhlrq9145-dev/physics-origin.git
-cd physics-origin/physics-origin-rs
+cd physics-origin
 
 # 运行全工作区解析物理公式验证与基准测试（经典 + 相对论 + 量子 + 持久化存储）
 cargo test --release --workspace
 
 # 编译独立 Release 可执行文件
 cargo build --release --workspace
-# 输出位于 physics-origin-rs/target/release/Physics-Origin-RS.exe
+# 输出位于 target/release/Physics-Origin-RS.exe
 ```
 
 ---
@@ -80,19 +80,20 @@ cargo build --release --workspace
 
 ```text
 physics-origin/
+├── Cargo.toml                             # Rust Workspace 配置
+├── Cargo.lock                             # 依赖锁文件
+├── crates/
+│   ├── physics-core/                      # 经典力学/电磁/光学/热学/波动 f64 求解引擎与审计测试
+│   ├── relativity-core/                   # 狭义/广义相对论与 FLRW 宇宙学 DOPRI5 引擎与审计测试
+│   ├── quantum-core/                      # 2D FFT 泡利-薛定谔/GPE 量子引擎与 13 项解析审计测试
+│   └── physics-app/                       # 原生 WebGPU 桌面工作台（WGSL 着色器 / 12 主题 / 模型库）
 ├── assets/                                # 应用图标 (icon.png / icon.ico / icon-64.png)
 ├── docs/                                  # 渲染预览截图与解析公式基准报告
 ├── examples/                              # 示例 .phso 工程文件
-├── physics-origin-rs/                     # ★ v3.0.0 主工程（纯原生 Rust + WebGPU 工作区）
-│   ├── Cargo.toml
-│   └── crates/
-│       ├── physics-core/                  # 经典力学/电磁/光学/热学/波动 f64 求解引擎与审计测试
-│       ├── relativity-core/               # 狭义/广义相对论与 FLRW 宇宙学 DOPRI5 引擎与审计测试
-│       ├── quantum-core/                  # 2D FFT 泡利-薛定谔/GPE 量子引擎与 13 项解析审计测试
-│       └── physics-app/                   # 原生 WebGPU 桌面工作台（WGSL 着色器 / 12 主题 / 模型库）
-├── physics_origin/ & tests/               # 历史 v2.2.0 Python/Qt 6 版本归档参考
 └── .github/workflows/release.yml          # GitHub Actions Rust 自动化测试、编译与发布工作流
 ```
+
+> 历史版本的归档代码（v1.0.0 Electron 版与 v2.0.0–v2.2.0 Python/Qt 6 版）均完整保留在对应的 Git Tag 历史中。
 
 ---
 

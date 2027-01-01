@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use theme::ThemeKind;
 
 fn load_window_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../../../../assets/icon.png");
+    let bytes = include_bytes!("../../../assets/icon.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (width, height) = img.dimensions();
     Some(egui::IconData {
